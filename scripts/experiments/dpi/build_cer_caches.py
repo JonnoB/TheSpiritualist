@@ -1,8 +1,8 @@
 """Build per-crop x per-sample CER matrices for the 160 + 300 hot runs.
 
-Mirrors the SpACER G matrix in pairwise_cache.npz, but with jiwer CER, written
+Mirrors the SpACER G matrix in pairwise_cache_cotescore.npz, but with jiwer CER, written
 to a separate cer_cache.npz (G_cer, base_order) in each hot output dir so the
-existing pairwise_cache.npz is untouched. Greedy (t0) CER is cheap and computed
+existing pairwise_cache_cotescore.npz is untouched. Greedy (t0) CER is cheap and computed
 in the notebook directly.
 
 Usage:
@@ -21,7 +21,7 @@ import pandas as pd
 from jiwer import cer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-OUT = PROJECT_ROOT / "output" / "ocr_batches"
+OUT = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops"
 N_SAMPLES = 30
 
 # (manifest dir, [hot output dirs sharing that manifest])

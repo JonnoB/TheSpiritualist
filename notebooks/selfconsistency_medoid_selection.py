@@ -32,17 +32,21 @@ def _():
     from mote_error.ocr import spacer, text_to_counter
 
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-    # The repetition feature and the raw-batch reader are imported, not
-    # reimplemented, so this notebook scores outputs exactly as the pipeline does.
+    # The repetition feature, the raw-batch reader and the scoring normalisation
+    # are imported, not reimplemented, so this notebook scores outputs exactly
+    # as the pipeline and every other analysis does.
     sys.path.insert(0, str(PROJECT_ROOT / "scripts" / "pipeline"))
     from build_results import load_results
     from features import gt_free_feats
+    from normalise import NORMALISATION, normalise
 
     return (
+        NORMALISATION,
         PROJECT_ROOT,
         Path,
         gt_free_feats,
         load_results,
+        normalise,
         mo,
         np,
         pd,
@@ -59,8 +63,10 @@ def _(mo):
     # Repetition loops, resampling and the medoid, across OCR models
 
     Autoregressive OCR models occasionally collapse into a repetition loop. This
-    notebook asks three questions of every model, pooled over the 120–200 DPI
-    band where looping is common but output is not yet chaos:
+    notebook asks three questions of every model, scored on the ground-truth
+    paragraph crops (`data/gt_paragraphs`, built by
+    `scripts/experiments/dpi/build_gt_paragraphs.py`), whose reference text is
+    exact, so the error measured is OCR error alone:
 
     1. **Detection.** How well does a ground-truth-free rule (trigram repetition
        above τ, optionally the token cap) find loops?
@@ -90,8 +96,18 @@ def _(mo):
     - *error share*: the fraction of a model's total SpACER that sits in flagged
       outputs. It needs no loop definition, so it is the detection measure in the
       figure.
-    - *first pass*: the greedy (T=0) output where one exists, otherwise the run at
-      the server's default temperature (the olmOCR DPI sweep).
+    - *first pass*: the greedy (T=0) output. Tesseract's only output is its
+      first pass.
+    - *short crop*: fewer than `SHORT_GT` characters of normalised reference text
+      (headings, running heads, dates, sign-offs). One missed line takes these
+      past SpACER 0.5, so catastrophic rates are also given without them.
+
+    Every score uses `scripts/pipeline/normalise.py` on both sides. Each model
+    runs at its own recommended sampling settings (LightOn at `top_p=0.9`, the
+    others at `top_p=1`); runs at other settings carry a suffix such as
+    `_topp1.0` and are not read here. Choose the **run set** below: `pilot` reads
+    the `sc_pilot_*` runs (50 paragraphs at 160 DPI), `grid` the full
+    experiment's `sc_*` runs. The two are never mixed.
     """)
     return
 
@@ -102,7 +118,8 @@ def _():
     # any detector. Everything else is an operating choice exposed as a control.
     CATASTROPHE = 0.5
     LOOP_LEN_RATIO = 1.5
-    DPI_BAND = (120, 200)
+    SHORT_GT = 50  # normalised reference characters below which a crop is "short"
+    DPI_BAND = (100, 300)  # every DPI in the grid
     N_DRAWS = 50  # random k-subsets per crop when k < samples available
     N_BOOT = 500  # crop-cluster bootstrap resamples
     # Fixed model order = fixed colour and marker (reference palette slots 1-4).
@@ -121,31 +138,35 @@ def _():
         N_BOOT,
         N_DRAWS,
         PRESET_NAMES,
+        SHORT_GT,
     )
 
 
 @app.cell
-def _(PRESET_NAMES, PROJECT_ROOT, re):
+def _(mo):
+    run_set = mo.ui.radio(["pilot", "grid"], value="pilot", label="run set", inline=True)
+    run_set
+    return (run_set,)
+
+
+@app.cell
+def _(PRESET_NAMES, PROJECT_ROOT, re, run_set):
     OCR_ROOT = PROJECT_ROOT / "output" / "ocr_batches"
 
-    # Runs predating the sc_ naming convention: (model, temperature, dir).
-    # temperature None = server default (olmOCR DPI sweep) or deterministic (Tesseract).
-    _legacy = [("olmOCR-2", None, "dpi_olmocr"), ("Tesseract", None, "tesseract_dpi")]
-    for _dpi in (160, 300):
-        _legacy.append(("olmOCR-2", 0.0, f"selfconsistency_{_dpi}_t0"))
-        _legacy.append(("olmOCR-2", 1.0, f"selfconsistency_{_dpi}"))
-        for _t in ("0.1", "0.5", "2.0"):
-            _legacy.append(("olmOCR-2", float(_t), f"selfconsistency_{_dpi}_t{_t}"))
-
-    # New runs: sc_[pilot_]<preset>_<dpi>_t<temp>, as built by build_batch.py.
-    _pat = re.compile(r"^sc_(?:pilot_)?(?P<model>[a-z-]+)_(?P<dpi>\d+)_t(?P<temp>[\d.]+)$")
-    _new = []
+    # sc_pilot_<preset>_<dpi>_t<temp> (pilot) or sc_<preset>_<dpi>_t<temp> (grid),
+    # as built by build_batch.py. Anything with a suffix after the temperature
+    # (a run at non-recommended settings) does not match. The legacy runs on the
+    # column-segment crops are analysed by the selfconsistency_* notebooks.
+    _prefix = "sc_pilot_" if run_set.value == "pilot" else "sc_(?!pilot_)"
+    _pat = re.compile(rf"^{_prefix}(?P<model>[a-z-]+)_(?P<dpi>\d+)_t(?P<temp>[\d.]+)$")
+    RUNS = []
     for _d in sorted(OCR_ROOT.glob("sc_*")):
         _m = _pat.match(_d.name)
         if _m and _m["model"] in PRESET_NAMES:
-            _new.append((PRESET_NAMES[_m["model"]], float(_m["temp"]), _d.name))
-
-    RUNS = [r for r in _legacy + _new if (OCR_ROOT / r[2]).exists()]
+            RUNS.append((PRESET_NAMES[_m["model"]], float(_m["temp"]), _d.name))
+    # Tesseract: (model, temperature None = deterministic, dir).
+    if (OCR_ROOT / "tesseract_para").exists():
+        RUNS.append(("Tesseract", None, "tesseract_para"))
     return OCR_ROOT, RUNS
 
 
@@ -187,19 +208,17 @@ def _(
     LOOP_LEN_RATIO,
     PROJECT_ROOT,
     RUNS,
+    SHORT_GT,
     gt_free_feats,
+    normalise,
     pd,
-    re,
     read_run,
     spacer,
     text_to_counter,
 ):
-    def normalize(t):
-        return re.sub(r"\s+", " ", str(t).lower()).strip()
-
-    gt = pd.read_csv(PROJECT_ROOT / "data" / "data_crops_gt_dpi" / "manifest.csv")
+    gt = pd.read_csv(PROJECT_ROOT / "data" / "gt_paragraphs" / "manifest.csv")
     gt = gt.rename(columns={"custom_id": "crop_id"})[["crop_id", "page_id", "dpi", "gt_text"]]
-    gt["gn"] = gt.gt_text.map(normalize)
+    gt["gn"] = gt.gt_text.map(normalise)
     gt["base_crop"] = gt.crop_id.str.replace(r"_dpi\d+$", "", regex=True)
     _gt_counter = dict(zip(gt.crop_id, gt.gn.map(text_to_counter)))
 
@@ -212,12 +231,17 @@ def _(
         _r["model"], _r["temp"], _r["run"] = _model, _temp, _dir
         _frames.append(_r)
     S = pd.concat(_frames, ignore_index=True)
+    # Tesseract runs over every crop; keep only the crops the OCR models in this
+    # run set cover, so every model is scored on the same crops.
+    _covered = set(S.crop_id[S.model != "Tesseract"])
+    S = S[(S.model != "Tesseract") | S.crop_id.isin(_covered)].reset_index(drop=True)
 
-    S["on"] = S.ocr_text.map(normalize)
+    S["on"] = S.ocr_text.map(normalise)
     S["spacer"] = [spacer(_gt_counter[c], text_to_counter(o)) for c, o in zip(S.crop_id, S.on)]
     S["crep"] = [gt_free_feats(t)[2] for t in S.ocr_text]
     S["capped"] = S.finish_reason.eq("length")
     S["catastrophic"] = S.spacer > CATASTROPHE
+    S["short"] = S.gn.str.len() < SHORT_GT
     _proxy = S.catastrophic & (S.on.str.len() >= LOOP_LEN_RATIO * S.gn.str.len())
     LABELS = PROJECT_ROOT / "data" / "sc_labels" / "loop_labels.csv"
     if LABELS.exists():
@@ -246,7 +270,7 @@ def _(S, mo):
 def _(mo):
     tau = mo.ui.slider(0.05, 0.9, step=0.05, value=0.3, label="repetition threshold τ", show_value=True)
     k_sel = mo.ui.dropdown(["1", "3", "5", "10"], value="3", label="samples on flagged crops (k)")
-    temp_sel = mo.ui.dropdown(["0.5", "1.0"], value="1.0", label="resampling temperature")
+    temp_sel = mo.ui.dropdown(["0.1", "0.5", "0.8", "1.0"], value="1.0", label="resampling temperature")
     use_cap = mo.ui.checkbox(value=True, label="also flag token-capped outputs")
     level_sel = mo.ui.dropdown(["page", "crop"], value="page", label="error level for mean/median")
     mo.hstack([tau, k_sel, temp_sel, use_cap, level_sel])
@@ -377,14 +401,16 @@ def _(mo):
     ## 2. Pairwise SpACER between samples
 
     For every sampled run, `P[crop, a, b] = SpACER(sample a → sample b)` over its
-    samples, cached beside the run as `pairwise_mote.npz`. Computed with
-    mote_error; the old cotescore caches (`pairwise_cache.npz`) are not reused.
+    samples, cached beside the run as `pairwise_mote.npz` together with the
+    normalisation it was scored under; a cache from any other normalisation is
+    rebuilt. Computed with
+    mote_error; the old cotescore caches (`pairwise_cache_cotescore.npz`) are not reused.
     """)
     return
 
 
 @app.cell
-def _(OCR_ROOT, S, mo, np, spacer, text_to_counter):
+def _(NORMALISATION, OCR_ROOT, S, mo, np, spacer, text_to_counter):
     recompute = mo.ui.checkbox(value=False, label="force recompute pairwise caches")
 
     def pairwise(run_dir, force=False):
@@ -393,7 +419,10 @@ def _(OCR_ROOT, S, mo, np, spacer, text_to_counter):
         g = S[S.run == run_dir].sort_values(["crop_id", "sample"])
         if cache.exists() and not force:
             c = np.load(cache, allow_pickle=True)
-            return list(c["crop_ids"]), c["P"], c["G"], c["crep"]
+            # A cache scored under a different normalisation (or none recorded,
+            # i.e. before the shared module) is rebuilt, never reused.
+            if "normalisation" in c and str(c["normalisation"]) == NORMALISATION:
+                return list(c["crop_ids"]), c["P"], c["G"], c["crep"]
         # Crops with a short sample set (failed requests) are dropped, so every
         # crop has the same n and the arrays stay rectangular.
         n = int(g.groupby("crop_id")["sample"].nunique().max())
@@ -408,7 +437,9 @@ def _(OCR_ROOT, S, mo, np, spacer, text_to_counter):
                 for b in range(a + 1, n):
                     P[ci, a, b] = spacer(cs[a], cs[b])
                     P[ci, b, a] = spacer(cs[b], cs[a])
-        np.savez(cache, P=P, G=G, crep=crep, crop_ids=np.array(crop_ids, dtype=object))
+        np.savez(
+            cache, P=P, G=G, crep=crep, crop_ids=np.array(crop_ids, dtype=object), normalisation=NORMALISATION
+        )
         return crop_ids, P, G, crep
 
     recompute
@@ -439,9 +470,9 @@ def _(mo):
     against its crop's ground truth. **Page level**: the kept outputs' character
     counts are summed over each page and scored against the page's summed ground
     truth, which is mote_error's page-level SpACER. Because SpACER ignores order,
-    text read into the wrong crop (crop bleed) largely cancels at page level, and
-    a 35-character masthead no longer weighs as much as a full column. The page
-    mean is the average over pages.
+    text read into the wrong crop largely cancels at page level, and a short
+    heading no longer weighs as much as a full column. The page mean is the
+    average over pages.
 
     | strategy | what it does | OCR calls per crop |
     |---|---|---|
@@ -522,7 +553,7 @@ def _(
     text_to_counter,
     use_cap,
 ):
-    KS = [1, 3, 5, 10]
+    KS = [1, 3, 5, 10, 20]
 
     def build_units(model, temp):
         """Stack every in-band DPI where `model` has both a first pass and a
@@ -574,7 +605,7 @@ def _(
             "crop_ids": np.array(ids),
             "base": fp.base_crop.values,
             "page_base": np.array([k.rsplit("_dpi", 1)[0] for k in page_keys]),
-            "masthead": fp.index.str.contains("masthead"),
+            "short": fp.short.to_numpy(),
             "g0": fp.spacer.values,
             "flag": flag_of(fp, tau.value, use_cap.value).values,
             "P": np.concatenate(Ps),
@@ -617,7 +648,7 @@ def _(
             "catastrophic_%": 100 * (draws > CATASTROPHE).mean(),
         }
         if mask is not None:
-            out["catastrophic_% excl. mastheads"] = 100 * (draws[:, mask] > CATASTROPHE).mean()
+            out["catastrophic_% excl. short"] = 100 * (draws[:, mask] > CATASTROPHE).mean()
         return out
 
     STRATS = {}
@@ -646,7 +677,7 @@ def _(
                 "pages": u["M"].shape[0],
                 "strategy": name,
                 "calls/crop": round(calls, 3),
-                **{k: round(v, 4) for k, v in summarise(d, ~u["masthead"]).items()},
+                **{k: round(v, 4) for k, v in summarise(d, ~u["short"]).items()},
                 "page mean": round(pg.mean(1).mean(), 4),
                 "page median": round(np.median(pg, 1).mean(), 4),
             }
@@ -665,17 +696,16 @@ def _(mo):
 
     (a) share of total error in flagged outputs against the share of first-pass
     outputs flagged, as τ sweeps;
-    the filled marker is the chosen τ. (b) catastrophic outputs, mastheads
+    the filled marker is the chosen τ. (b) catastrophic outputs, short crops
     excluded, against OCR calls per crop: each line runs greedy → flag → medoid-k
-    for k = 1, 3, 5, 10, and the hollow marker is medoid-10 on every crop.
-    Mastheads are left out because their short ground truth crosses SpACER 0.5 on
-    a missing date line, which would make the panel about mastheads rather than
-    repair. (c) mean (solid) and median (dashed) error of the medoid-of-10 against
-    sampling temperature, with greedy at T=0, up to T=1 (at T=2 olmOCR's output is
-    degenerate and the axis would be lost). Tesseract appears as horizontal
-    reference lines at its greedy mean and median. DPIs in the band are pooled.
-    Tesseract is scored on the same DPIs as the sampled models, so it is
-    compared like for like.
+    for k = 1, 3, 5, 10, 20, and the hollow marker is the medoid of the most
+    samples on every crop. Short crops are left out because one missed line takes
+    them past SpACER 0.5, which would make the panel about headings rather than
+    repair. (c) mean (solid) and median (dashed) error of the medoid of the most
+    samples against sampling temperature, with greedy at T=0, up to T=1 (at T=2
+    output is degenerate and the axis would be lost). Tesseract appears as
+    horizontal reference lines at its mean and median. DPIs in the run set are
+    pooled; Tesseract is scored on the same crops and DPIs as the sampled models.
     """)
     return
 
@@ -747,28 +777,28 @@ def _(
     for _m, (_col, _mk) in MODELS.items():
         if _m == "Tesseract":
             if len(_tess):
-                _nm = ~_tess.crop_id.str.contains("masthead")
+                _nm = ~_tess.short
                 ax_b.plot(1, 100 * _tess.catastrophic[_nm].mean(), _mk, color=_col, ms=7, mec="white", mew=1.5)
             continue
         if (_m, _T) not in STRATS:
             continue
         _st = STRATS[(_m, _T)][1]
         _names = ["greedy"] + [f"flag → medoid-{k}" for k in KS if f"flag → medoid-{k}" in _st]
-        _mask = ~STRATS[(_m, _T)][0]["masthead"]
+        _mask = ~STRATS[(_m, _T)][0]["short"]
         _x = [_st[n][1] for n in _names]
-        _y = [summarise(_st[n][0], _mask)["catastrophic_% excl. mastheads"] for n in _names]
+        _y = [summarise(_st[n][0], _mask)["catastrophic_% excl. short"] for n in _names]
         ax_b.plot(_x, _y, "-" + _mk, color=_col, lw=2, ms=6, mec="white", mew=1.5, label=_m)
         _all = max((k for k in KS if f"all → medoid-{k}" in _st), default=None)
         if _all:
             ax_b.plot(
                 _st[f"all → medoid-{_all}"][1],
-                summarise(_st[f"all → medoid-{_all}"][0], _mask)["catastrophic_% excl. mastheads"],
+                summarise(_st[f"all → medoid-{_all}"][0], _mask)["catastrophic_% excl. short"],
                 _mk, mfc="white", mec=_col, mew=1.5, ms=7,
             )
     ax_b.set_xscale("log")
     ax_b.set_xticks([1, 1.5, 2, 3, 5, 10], ["1", "1.5", "2", "3", "5", "10"])
     ax_b.xaxis.set_minor_locator(plt.NullLocator())
-    ax_b.set(xlabel="OCR calls per crop", ylabel="catastrophic, excl. mastheads (%)")
+    ax_b.set(xlabel="OCR calls per crop", ylabel="catastrophic, excl. short crops (%)")
     ax_b.set_title(f"(b) repair at T={_T:g}", loc="left", color=TEXT)
 
     # (c) temperature
@@ -826,8 +856,8 @@ def _(mo):
     One row per sampled model at the chosen τ, k and temperature, with 5–95%
     intervals from resampling base crops (crop-level columns) or base pages
     (page-level columns). Catastrophic rates are crop-level, since a page is
-    rarely catastrophic as a whole; they are also given without mastheads, whose
-    short ground truth crosses 0.5 on a missing date line. Mean and median are
+    rarely catastrophic as a whole; they are also given without short crops,
+    which one missed line takes past 0.5. Mean and median are
     reported at both levels; the sentence uses the level chosen above. Ranges in
     the sentence run across models.
     """)
@@ -877,7 +907,7 @@ def _(
         _kmax = max(int(n.split("-")[-1]) for n in _st if n.startswith("all → medoid-"))
         _all, _, _pall = _st[f"all → medoid-{_kmax}"]
         _cg, _cf = _cat(_g0), _cat(_fix)
-        _nm = ~_u["masthead"]
+        _nm = ~_u["short"]
         _rows.append(
             {
                 "model": _m,
@@ -890,7 +920,7 @@ def _(
                 "catastrophic % greedy → fix": f"{_cg:.2f} → {_cf:.2f}",
                 "catastrophic reduction %": round(100 * (1 - _cf / _cg), 1) if _cg else np.nan,
                 "Δcat 5-95% (pp)": "{:+.2f} to {:+.2f}".format(*boot_ci(_u["base"], _g0, _fix, _cat)),
-                "catastrophic % excl. mastheads": f"{_cat(_g0[:, _nm]):.2f} → {_cat(_fix[:, _nm]):.2f}",
+                "catastrophic % excl. short": f"{_cat(_g0[:, _nm]):.2f} → {_cat(_fix[:, _nm]):.2f}",
                 "extra calls %": round(100 * (_calls - 1), 1),
                 "all-crop k": _kmax,
                 "Δmean all→medoid": round(_mean(_all) - _mean(_g0), 4),
@@ -941,13 +971,13 @@ def _(mo):
     mo.md(r"""
     ## Caveats to carry into the paper
 
-    - olmOCR's 120–200 DPI first pass is the DPI sweep, run at the server's default
-      temperature, not greedy; only 160 and 300 DPI have a true T=0 run.
-    - The legacy olmOCR runs kept no `finish_reason`, so the token-cap rule only
-      contributes where raw batch output survives (the DPI sweep and all new runs).
-    - Pilot runs (`sc_pilot_*`) cover 50 crops enriched with olmOCR's 14 looping
-      crops, so their catastrophic rates are inflated by design. They check
-      mechanics and cost, not effect sizes.
+    - The pilot (`sc_pilot_*`) is 50 paragraphs at 160 DPI: 44 random, one
+      front-page masthead and the 5 longest, so long crops are over-represented.
+      It checks mechanics and cost; effect sizes come from the grid.
+    - Doubleword rejects `n`, so every sample is its own request.
+    - olmOCR's own pipeline already retries at rising temperature when an
+      output does not finish normally; the repair strategy here generalises that
+      with a repetition flag that also catches loops ending before the cap.
     - Medians are averaged over draws (each draw's median, then the mean), not the
       median of per-crop expectations.
     """)

@@ -104,11 +104,11 @@ def _(
     N_SAMPLES = 30
 
     def load_or_build(bdir):
-        cache = PROJECT_ROOT / "output" / "ocr_batches" / bdir / "pairwise_cache.npz"
+        cache = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / bdir / "pairwise_cache_cotescore.npz"
         if cache.exists() and not recompute.value:
             c = np.load(cache, allow_pickle=True)
             return c["P"], c["G"], list(c["base_order"])
-        res = pd.read_csv(PROJECT_ROOT / "output" / "ocr_batches" / bdir / "results.csv")
+        res = pd.read_csv(PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / bdir / "results.csv")
         df = manifest.merge(res, on="custom_id", how="left")
         df["ocr_text"] = df["ocr_text"].fillna("")
         df["on"] = df["ocr_text"].map(normalize)
@@ -165,7 +165,7 @@ def _(
     # temp 0 = true greedy (deterministic, 1 sample/crop): the cold endpoint of
     # the spread. No instability / no detection curve, but its quality anchors
     # the mean/median trade-off. Computed straight from its single outputs.
-    t0_res = PROJECT_ROOT / "output" / "ocr_batches" / "selfconsistency_160_t0" / "results.csv"
+    t0_res = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / "selfconsistency_160_t0" / "results.csv"
     if t0_res.exists():
         d0 = pd.read_csv(PROJECT_ROOT / "data" / "selfconsistency_160_t0" / "manifest.csv").merge(
             pd.read_csv(t0_res), on="custom_id"

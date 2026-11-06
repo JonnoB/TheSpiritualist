@@ -1,6 +1,6 @@
 """Poll the logprobs probe batch to completion, then inspect the response.
 
-Waits for output/ocr_batches/logprobs_probe/batch.json's batch to reach a
+Waits for output/ocr_batches/legacy_column_crops/logprobs_probe/batch.json's batch to reach a
 terminal state, downloads the output, and reports whether per-token logprobs
 came back -- plus per-request aggregates (mean/min logprob, perplexity) so we
 can see if they'd separate good from bad OCR before committing the full run.
@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 BASE_URL = "https://api.doubleword.ai/v1"
-PROBE_DIR = Path(__file__).parent.parent.parent.parent / "output" / "ocr_batches" / "logprobs_probe"
+PROBE_DIR = Path(__file__).parent.parent.parent.parent / "output" / "ocr_batches" / "legacy_column_crops" / "logprobs_probe"
 
 
 def main():

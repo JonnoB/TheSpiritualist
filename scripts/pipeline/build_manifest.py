@@ -243,6 +243,9 @@ def main():
                 "rle": rle,
                 "label": LABEL_MAP.get(d["class"], d["class"]),
                 "confidence": d["confidence"],
+                # "extended"/"new" when fakenewslib's column fill touched the
+                # mask; new regions are blocks the model never predicted.
+                "column_fill": d.get("column_fill"),
             }
         )
     print(f"Read {n_lines} regions across {len(pages)} pages.")
@@ -312,6 +315,7 @@ def main():
                     "page_h": page_h,
                     "label": box["label"],
                     "confidence": box["confidence"],
+                    "column_fill": box["column_fill"],
                     "mask_fill": box["mask_fill"],
                     "bx": b["x"],
                     "by": b["y"],

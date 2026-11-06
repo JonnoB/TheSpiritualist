@@ -1,4 +1,4 @@
-"""Run Tesseract over the DPI-variant GT crops: the deterministic baseline.
+"""Run Tesseract over the GT paragraph crops: the deterministic baseline.
 
 Tesseract is the OCR engine most digital-humanities corpora were built with, so
 it is the baseline the VLMs have to beat. It is also the control for the
@@ -15,12 +15,15 @@ Usage:
     uv run scripts/experiments/models/run_tesseract.py [OPTIONS]
 
 Options:
-    --manifest PATH        DPI-variant manifest (default: data/data_crops_gt_dpi/manifest.csv)
-    --dpi N [N ...]        DPI levels to run (default: 120 140 160 180 200 300)
-    --output-root PATH     Output directory (default: output/ocr_batches/tesseract_dpi)
+    --manifest PATH        DPI-variant manifest (default: data/gt_paragraphs/manifest.csv)
+    --dpi N [N ...]        DPI levels to run (default: 100 120 140 160 200 240 300)
+    --output-root PATH     Output directory (default: output/ocr_batches/tesseract_para)
     --lang LANG            Tesseract language (default: eng)
     --psm N                Page segmentation mode (default: 3, Tesseract's own default)
     --workers N            Parallel processes (default: all cores)
+
+The legacy run on the column-segment crops (data/data_crops_gt_dpi) is in
+output/ocr_batches/legacy_column_crops/tesseract_dpi.
 """
 # /// script
 # requires-python = ">=3.9"
@@ -57,9 +60,9 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--manifest", default="data/data_crops_gt_dpi/manifest.csv")
-    parser.add_argument("--dpi", type=int, nargs="+", default=[120, 140, 160, 180, 200, 300])
-    parser.add_argument("--output-root", default="output/ocr_batches/tesseract_dpi")
+    parser.add_argument("--manifest", default="data/gt_paragraphs/manifest.csv")
+    parser.add_argument("--dpi", type=int, nargs="+", default=[100, 120, 140, 160, 200, 240, 300])
+    parser.add_argument("--output-root", default="output/ocr_batches/tesseract_para")
     parser.add_argument("--lang", default="eng")
     parser.add_argument("--psm", type=int, default=3)
     parser.add_argument("--workers", type=int, default=os.cpu_count())

@@ -162,7 +162,7 @@ def _(Path, pd):
     REGIONS_PATH = ROOT / "data/benchmark_spacer/pred_regions.parquet"
     PREDICTIONS_PATH = ROOT / "data/spiritualist_benchmark_predictions.jsonl"
     GT_BBOX_PATH = ROOT / "data/spiritualist_gt_ssu_bboxes.csv"
-    GT_OCR_PATH = ROOT / "output/ocr_batches/dpi_olmocr/results.csv"
+    GT_OCR_PATH = ROOT / "output/ocr_batches/legacy_column_crops/dpi_olmocr/results.csv"
     COLD_PATH = ROOT / "data/benchmark_spacer/results_pred_ocr.parquet"
     HYBRID_PATH = ROOT / "data/benchmark_spacer/final_dataset.parquet"
     ROUTING_PATH = ROOT / "data/benchmark_spacer/routing.parquet"

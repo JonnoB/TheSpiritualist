@@ -85,6 +85,8 @@ Options:
     --overrides PATH      Hand-corrected region boxes (default: data/masthead_boxes_corrected.csv;
                           pass "none" to ignore)
     --dpi-levels N [N ...]  DPI levels (default: 100 120 140 160 200 240 300)
+    --colour MODE         'grey' converts to L, as production crops are; 'rgb' keeps the
+                          scan's channels (default: grey)
     --force               Overwrite an existing build
 
 Outputs, in --output:
@@ -439,6 +441,8 @@ def main():
     parser.add_argument("--keep-orphans", action="store_true")
     parser.add_argument("--overrides", default="data/masthead_boxes_corrected.csv")
     parser.add_argument("--dpi-levels", type=int, nargs="+", default=DEFAULT_DPI_LEVELS)
+    parser.add_argument("--colour", choices=["grey", "rgb"], default="grey",
+                        help="'grey' converts to L, as production crops are; 'rgb' keeps the scan's channels")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing build")
     args = parser.parse_args()
 
@@ -474,7 +478,7 @@ def main():
 
     rows = []
     for page, g in tqdm(paras.groupby("filename"), desc="Cutting paragraph crops"):
-        img = Image.open(project_root / args.images / page)
+        img = Image.open(project_root / args.images / page).convert("L" if args.colour == "grey" else "RGB")
         for r in g.itertuples(index=False):
             native = img.crop((r.x0, r.y0, min(r.x1, img.width), min(r.y1, img.height)))
             for dpi in args.dpi_levels:
@@ -520,6 +524,7 @@ def main():
             "max_rows": args.max_rows,
             "merge_orphans": not args.keep_orphans,
             "dpi_levels": args.dpi_levels,
+            "colour": args.colour,
             "indent": INDENT,
             "short": SHORT,
             "gap": GAP,

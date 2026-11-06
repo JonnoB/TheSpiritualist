@@ -32,6 +32,7 @@ Options:
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -45,6 +46,15 @@ def load_results(raw_dir: Path) -> dict:
     A record carrying an error, or one that came back with no choices, is kept
     with a null `ocr_text` and the reason preserved -- never collapsed into an
     empty string, which would be indistinguishable from a blank region.
+
+    A request sent with `n` > 1 (several completions in one request, as the
+    sampling experiments do to avoid uploading each image n times) returns one
+    choice per sample. Each becomes its own entry, keyed `<id>__sNN` by choice
+    index -- the id a separate-request run gives its samples -- after dropping
+    any `__sNN` suffix the request id already carried. Usage is per request,
+    so `completion_tokens` is the request total split evenly over its choices.
+    Single-choice responses, which is all production ever sends, are keyed and
+    recorded exactly as before.
     """
     out_files = sorted(raw_dir.glob("*_output.jsonl"))
     if not out_files:
@@ -61,6 +71,11 @@ def load_results(raw_dir: Path) -> dict:
                 body = (rec.get("response") or {}).get("body") or {}
                 choices = body.get("choices") or []
                 if rec.get("error") or not choices:
+                    # A request retried after failing has both records under
+                    # raw/; whichever file is read first, the success wins.
+                    prev = results.get(rec["custom_id"])
+                    if prev is not None and prev["error"] is None:
+                        continue
                     results[rec["custom_id"]] = {
                         "ocr_text": None,
                         "finish_reason": None,
@@ -68,13 +83,20 @@ def load_results(raw_dir: Path) -> dict:
                         "error": str(rec.get("error") or "empty response"),
                     }
                     continue
-                choice = choices[0]
-                results[rec["custom_id"]] = {
-                    "ocr_text": choice.get("message", {}).get("content"),
-                    "finish_reason": choice.get("finish_reason"),
-                    "completion_tokens": (body.get("usage") or {}).get("completion_tokens"),
-                    "error": None,
-                }
+                tokens = (body.get("usage") or {}).get("completion_tokens")
+                if len(choices) == 1:
+                    keyed = [(rec["custom_id"], choices[0])]
+                else:
+                    base = re.sub(r"__s\d+$", "", rec["custom_id"])
+                    keyed = [(f"{base}__s{c.get('index', i):02d}", c) for i, c in enumerate(choices)]
+                    tokens = tokens / len(choices) if tokens is not None else None
+                for key, choice in keyed:
+                    results[key] = {
+                        "ocr_text": choice.get("message", {}).get("content"),
+                        "finish_reason": choice.get("finish_reason"),
+                        "completion_tokens": tokens,
+                        "error": None,
+                    }
 
     # Errors are reported in a separate file; don't let one overwrite a result
     # that already came back successfully.

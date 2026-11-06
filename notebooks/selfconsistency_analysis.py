@@ -65,8 +65,8 @@ def _(mo):
 @app.cell
 def _(Path, pd, re):
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-    BATCH_DIR = PROJECT_ROOT / "output" / "ocr_batches" / "selfconsistency_160"
-    CACHE_NPZ = BATCH_DIR / "pairwise_cache.npz"
+    BATCH_DIR = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / "selfconsistency_160"
+    CACHE_NPZ = BATCH_DIR / "pairwise_cache_cotescore.npz"
 
     results = pd.read_csv(BATCH_DIR / "results.csv")
     manifest = pd.read_csv(PROJECT_ROOT / "data" / "selfconsistency_160" / "manifest.csv")

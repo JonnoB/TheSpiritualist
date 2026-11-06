@@ -1,8 +1,8 @@
-"""Build results.csv + pairwise_cache.npz for the downloaded 300-DPI sweep.
+"""Build results.csv + pairwise_cache_cotescore.npz for the downloaded 300-DPI sweep.
 
-Parses the locally-downloaded raw batch outputs (output/ocr_batches/<root>/raw/
+Parses the locally-downloaded raw batch outputs (output/ocr_batches/legacy_column_crops/<root>/raw/
 *_output.jsonl) into results.csv, then for the 30-sample hot runs computes the
-per-crop x per-sample GT SpACER matrix G (and pairwise P) into pairwise_cache.npz
+per-crop x per-sample GT SpACER matrix G (and pairwise P) into pairwise_cache_cotescore.npz
 -- byte-compatible with the 160-DPI artifacts the notebooks already consume.
 
 Usage:
@@ -26,7 +26,7 @@ import pandas as pd
 from cotescore.ocr import spacer, text_to_counter
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-OUT = PROJECT_ROOT / "output" / "ocr_batches"
+OUT = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops"
 N_SAMPLES = 30
 
 
@@ -81,7 +81,7 @@ def build_cache(root: Path, manifest: pd.DataFrame):
             for bb in range(a + 1, len(cs)):
                 P[ci, a, bb] = spacer(cs[a], cs[bb])
                 P[ci, bb, a] = spacer(cs[bb], cs[a])
-    np.savez(root / "pairwise_cache.npz", P=P, G=G, base_order=np.array(base, dtype=object))
+    np.savez(root / "pairwise_cache_cotescore.npz", P=P, G=G, base_order=np.array(base, dtype=object))
     print(f"  {root.name}: cache G{G.shape} mean SpACER={G.mean():.4f}")
 
 

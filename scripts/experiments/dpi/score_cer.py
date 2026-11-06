@@ -9,9 +9,9 @@ Usage:
     uv run scripts/experiments/dpi/score_cer.py [OPTIONS]
 
 Options:
-    --results PATH    Path to results CSV (default: output/ocr_batches/dpi_olmocr/results.csv)
+    --results PATH    Path to results CSV (default: output/ocr_batches/legacy_column_crops/dpi_olmocr/results.csv)
     --manifest PATH   Path to DPI-variant manifest (default: data/data_crops_gt_dpi/manifest.csv)
-    --output PATH     Output CSV for per-row + aggregate CER (default: output/ocr_batches/dpi_olmocr/cer_by_dpi.csv)
+    --output PATH     Output CSV for per-row + aggregate CER (default: output/ocr_batches/legacy_column_crops/dpi_olmocr/cer_by_dpi.csv)
 """
 # /// script
 # requires-python = ">=3.9"
@@ -42,9 +42,9 @@ def normalize(text: str) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results", default="output/ocr_batches/dpi_olmocr/results.csv")
+    parser.add_argument("--results", default="output/ocr_batches/legacy_column_crops/dpi_olmocr/results.csv")
     parser.add_argument("--manifest", default="data/data_crops_gt_dpi/manifest.csv")
-    parser.add_argument("--output", default="output/ocr_batches/dpi_olmocr/cer_by_dpi.csv")
+    parser.add_argument("--output", default="output/ocr_batches/legacy_column_crops/dpi_olmocr/cer_by_dpi.csv")
     args = parser.parse_args()
 
     project_root = Path(__file__).parent.parent.parent.parent

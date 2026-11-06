@@ -3,7 +3,7 @@
 #     marimo edit notebooks/keyword_counts.py
 #
 # No PEP-723 header, so marimo will not offer to sandbox it. Everything it needs
-# (pandas, seaborn, matplotlib) is in the project venv already.
+# (pandas, plotnine, wordfreq) is in the project venv already.
 
 import marimo
 
@@ -34,12 +34,11 @@ def _():
     from pathlib import Path
 
     import marimo as mo
-    import matplotlib.pyplot as plt
     import pandas as pd
-    import seaborn as sns
+    import plotnine as p9
+    from wordfreq import word_frequency
 
-    sns.set_theme(style="whitegrid")
-    return Path, mo, pd, plt, re, sns, unicodedata
+    return Path, mo, p9, pd, re, unicodedata, word_frequency
 
 
 @app.cell
@@ -70,7 +69,6 @@ def _():
         "apparition": r"apparitions?",
         "seance": r"seances?",
         "rapping": r"rappings?",
-        "ouija": r"(?:ouija|oujia)",
         "medium": r"mediums?",
         "psychic": r"psychics?",
     }
@@ -78,7 +76,7 @@ def _():
     # A region cannot hold more text than its pixels allow. Anything far above
     # this is a collapsed decode -- a loop or a counting sequence -- and one such
     # region can dominate a keyword's count on its own.
-    CHARS_PER_MPX_MAX = 10_000
+    CHARS_PER_MPX_MAX = 15_625  # 10,000 at 300 DPI; crops are now 240 DPI, 0.64 of the pixels
     return CHARS_PER_MPX_MAX, KEYWORDS
 
 
@@ -86,9 +84,9 @@ def _():
 def _(Path, pd):
     """Load the finished corpus and join each region to its issue date."""
     ROOT = Path(__file__).resolve().parent.parent
-    DATASET = ROOT / "data/production/final_dataset.parquet"
+    DATASET = ROOT / "data/production_240/final_dataset.parquet"
     DATES = ROOT / "data/issue_date_mapping.csv"
-    OUT_DIR = ROOT / "data/production"
+    OUT_DIR = ROOT / "data/production_240"
     FIG_DIR = ROOT / "data/figures"
 
     df = pd.read_parquet(
@@ -294,16 +292,32 @@ def _(KEYWORDS, OUT_DIR, counted, pd):
 
 
 @app.cell(hide_code=True)
-def _(counts_long, mo):
-    """Totals per keyword across the whole corpus."""
+def _(KEYWORDS, counts_long, mo, re, word_frequency):
+    """Totals per keyword across the whole corpus, and against modern English.
+
+    `vs_english` is the keyword's share of corpus words over its share of modern
+    English (wordfreq): 1 means as common as today, 50 means fifty times more.
+    The English frequency is summed over the forms the pattern counts (singular
+    and plural), plus the accented spellings that normalisation folds in.
+    """
+    _accented = {"seance": ["séance", "séances"]}
+    _english = {
+        _k: sum(
+            word_frequency(_w, "en")
+            for _w in [_f for _f in (_k, _k + "s") if re.fullmatch(_p, _f)] + _accented.get(_k, [])
+        )
+        for _k, _p in KEYWORDS.items()
+    }
+
     totals = (
         counts_long.groupby("keyword", as_index=False)
         .agg(count=("count", "sum"), issues_present=("count", lambda s: int((s > 0).sum())))
         .sort_values("count", ascending=False, ignore_index=True)
     )
-    totals["per_million_words"] = (
-        1e6 * totals["count"] / counts_long.groupby("issue_folder").n_words.first().sum()
-    ).round(1)
+    _share = totals["count"] / counts_long.groupby("issue_folder").n_words.first().sum()
+    totals["per_million_words"] = (1e6 * _share).round(1)
+    totals["english_per_million"] = (1e6 * totals.keyword.map(_english)).round(2)
+    totals["vs_english"] = (_share / totals.keyword.map(_english)).round(1)
 
     mo.vstack([mo.md("## Totals per keyword"), mo.ui.table(totals, selection=None)])
     return (totals,)
@@ -316,24 +330,48 @@ def _():
 
 
 @app.cell
-def _(FIG_DIR, plt, sns, totals):
-    """Bar chart: total mentions per keyword."""
-    FIG_DIR.mkdir(parents=True, exist_ok=True)
+def _(FIG_DIR, p9, pd, totals):
+    """Bar chart: total mentions per keyword, and the same against modern English.
 
-    _fig, _ax = plt.subplots(figsize=(8, 5))
-    sns.barplot(data=totals, x="count", y="keyword", color="#4a6fa5", ax=_ax)
-    _ax.set_xlabel("mentions in the corpus")
-    _ax.set_ylabel("")
-    _ax.set_title("Spooky words")
-    _fig.tight_layout()
-    _fig.savefig(FIG_DIR / "keyword_totals.pdf")
-    _fig.savefig(FIG_DIR / "keyword_totals.png", dpi=200)
-    _fig
+    Both panels are log scale, the counts span four orders of magnitude and the
+    ratios three. Bars are drawn from 1 rather than the axis edge, because on the
+    ratio panel 1 is "as common as today": a bar left of the dashed line is a
+    word the paper used less than modern English does.
+    """
+    _panels = ["Mentions in the corpus", "Relative to modern English"]
+    _d = pd.concat(
+        [
+            totals.assign(panel=_panels[0], value=totals["count"]),
+            totals.assign(panel=_panels[1], value=totals.vs_english),
+        ]
+    )[["keyword", "panel", "value"]]
+    # Most frequent at the top: coord_flip draws the first level at the bottom.
+    _d["keyword"] = pd.Categorical(_d.keyword, totals.keyword[::-1])
+    _d["panel"] = pd.Categorical(_d.panel, _panels)
+
+    keyword_totals_plot = (
+        p9.ggplot(_d, p9.aes("keyword", "value"))
+        + p9.geom_segment(p9.aes(xend="keyword", y=1, yend="value"), size=6, colour="#4a6fa5")
+        + p9.geom_hline(
+            p9.aes(yintercept=1),
+            data=pd.DataFrame({"panel": pd.Categorical([_panels[1]], _panels)}),
+            linetype="dashed",
+        )
+        + p9.scale_y_log10(labels=lambda _b: [f"{_v:,g}" for _v in _b])
+        + p9.coord_flip()
+        + p9.facet_wrap("~panel", scales="free_x")
+        + p9.labs(x="", y="")
+        + p9.theme_bw()
+        + p9.theme(figure_size=(10, 4.5))
+    )
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    keyword_totals_plot.save(FIG_DIR / "keyword_totals.png", dpi=300, verbose=False)
+    keyword_totals_plot.draw()
     return
 
 
 @app.cell
-def _(FIG_DIR, counts_long, sns):
+def _(counts_long, p9, pd):
     """Time series: rate per million words, one panel per keyword.
 
     Rate rather than raw count, because issues differ in length; a panel per
@@ -343,28 +381,21 @@ def _(FIG_DIR, counts_long, sns):
     _order = (
         counts_long.groupby("keyword")["count"].sum().sort_values(ascending=False).index.tolist()
     )
+    _d = counts_long.assign(keyword=pd.Categorical(counts_long.keyword, _order))
 
-    _g = sns.relplot(
-        data=counts_long,
-        x="date",
-        y="per_million_words",
-        col="keyword",
-        col_order=_order,
-        col_wrap=4,
-        kind="line",
-        height=1.9,
-        aspect=1.5,
-        color="#4a6fa5",
-        facet_kws={"sharey": False},
-    )
-    _g.set_titles("{col_name}")
-    _g.set_axis_labels("", "per million words")
-    for _ax in _g.axes.flat:
-        _ax.tick_params(axis="x", rotation=45, labelsize=7)
-    _g.figure.tight_layout()
-    _g.figure.savefig(FIG_DIR / "keyword_timeseries.pdf")
-    _g.figure.savefig(FIG_DIR / "keyword_timeseries.png", dpi=200)
-    _g.figure
+    (
+        p9.ggplot(_d, p9.aes("date", "per_million_words"))
+        + p9.geom_line(colour="#4a6fa5")
+        + p9.facet_wrap("~keyword", ncol=4, scales="free_y")
+        + p9.scale_x_datetime(date_labels="%Y")
+        + p9.labs(x="", y="per million words")
+        + p9.theme_bw()
+        + p9.theme(
+            figure_size=(10, 6),
+            axis_text_x=p9.element_text(rotation=45, ha="right", size=7),
+            subplots_adjust={"wspace": 0.3},
+        )
+    ).draw()
     return
 
 
@@ -447,7 +478,7 @@ def _(mo):
 
 
 @app.cell
-def _(FIG_DIR, issue_dates, pd, sns):
+def _(issue_dates, p9, pd):
     """Issue-level gender counts, dated so they can be read as a time series.
 
     `issue_id` is the NLS folder reference -- the same key the corpus and the
@@ -467,15 +498,18 @@ def _(FIG_DIR, issue_dates, pd, sns):
         how="left",
     ).sort_values("date", ignore_index=True)
 
-    _g =sns.lineplot(data=gender_df, y='female_share', x='date')
-    _g.set(title='Gender balance of named persons over time',
-           ylabel='fraction female of total mentioned',
-           xlabel='date of publication')
-
-    _g.figure.savefig(FIG_DIR / "gender_timeseries.pdf")
-    _g.figure.savefig(FIG_DIR / "gender_timeseries.png", dpi=200)
-
-    _g
+    (
+        p9.ggplot(gender_df, p9.aes("date", "female_share"))
+        + p9.geom_line(colour="#4a6fa5")
+        + p9.scale_x_datetime(date_labels="%Y")
+        + p9.labs(
+            title="Gender balance of named persons over time",
+            x="date of publication",
+            y="fraction female of total mentioned",
+        )
+        + p9.theme_bw()
+        + p9.theme(figure_size=(10, 3.6))
+    ).draw()
     return (gender_df,)
 
 

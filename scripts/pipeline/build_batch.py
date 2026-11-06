@@ -15,11 +15,18 @@ Options:
     --model MODEL         Model preset: olmocr, lightonocr, deepseek-ocr (default: olmocr)
     --max-long-side N     Override the model preset's resize cap
     --max-tokens N        Override the model preset's max_tokens (for token-capped regions)
+    --n N                 Completions per request (sampling experiments: one request
+                          returns N samples, so each image is uploaded once, not N times)
     --top-p P             Override the preset's top_p (lightonocr bakes in 0.9; cross-model
                           sampling experiments set 1.0 so every model samples the same way)
     --no-resize           Disable the resize cap entirely; send crops at their encoded size
                           (use this when the manifest's images are already deliberately sized,
                           e.g. a DPI ablation, so the preset's cap doesn't silently clobber them)
+    --chunk-requests N    Requests per chunk file (default and maximum 45,000)
+    --image-keys PATH     Send each image as a signed R2 link instead of inline base64. PATH is
+                          the image_keys.csv written by upload_images.py; every crop must be in
+                          it at this run's resize cap. Links expire after 7 days, so submit
+                          within that window. Request files shrink from ~MB to ~KB per image.
 
 If the manifest has a `custom_id` column it is used verbatim; otherwise each
 crop's filename stem is used, as before.
@@ -32,13 +39,14 @@ Examples:
 """
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["pandas", "pyarrow", "Pillow", "tqdm"]
+# dependencies = ["boto3", "pandas", "pyarrow", "Pillow", "python-dotenv", "tqdm"]
 # ///
 
 import argparse
 import base64
 import io
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -49,6 +57,7 @@ from tqdm import tqdm
 
 MAX_CHUNK_BYTES = 180_000_000  # stay under Doubleword's 200MB-per-file cap
 MAX_CHUNK_REQUESTS = 45_000  # stay under Doubleword's 50,000-requests-per-file cap
+LINK_EXPIRY_S = 7 * 24 * 3600  # the longest an S3-style presigned link may live
 
 MODEL_PRESETS = {
     "olmocr": {
@@ -79,22 +88,26 @@ MODEL_PRESETS = {
 }
 
 
-def build_request(custom_id: str, image_bytes: bytes, preset: dict) -> dict:
+def data_url(image_bytes: bytes) -> str:
+    """Inline PNG bytes as a base64 data URL."""
+    return "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+
+
+def build_request(custom_id: str, image_url: str, preset: dict) -> dict:
     """Build a single Doubleword batch request dict for an image.
 
     Args:
         custom_id: Unique identifier for the image/crop.
-        image_bytes: PNG image data as bytes.
+        image_url: A base64 data URL (see data_url) or an https link to the PNG.
         preset: Model configuration from MODEL_PRESETS.
 
     Returns:
         A dict representing one line in the batch JSONL file.
     """
-    b64 = base64.b64encode(image_bytes).decode("ascii")
     content = []
     if preset["prompt"] is not None:
         content.append({"type": "text", "text": preset["prompt"]})
-    content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+    content.append({"type": "image_url", "image_url": {"url": image_url}})
     return {
         "custom_id": custom_id,
         "method": "POST",
@@ -135,8 +148,9 @@ class ChunkWriter:
     Splits output across multiple files to respect platform limits on
     file size and request count per batch file.
     """
-    def __init__(self, input_dir: Path, project_root: Path):
+    def __init__(self, input_dir: Path, project_root: Path, max_requests: int = MAX_CHUNK_REQUESTS):
         self.input_dir = input_dir
+        self.max_requests = max_requests
         self.project_root = project_root
         self.index = 0
         self.size = 0
@@ -166,7 +180,7 @@ class ChunkWriter:
         """Add a request dict to the current chunk, rolling over if limits are hit."""
         encoded = (json.dumps(line) + "\n").encode("utf-8")
         if self.count > 0 and (
-            self.size + len(encoded) > MAX_CHUNK_BYTES or self.count >= MAX_CHUNK_REQUESTS
+            self.size + len(encoded) > MAX_CHUNK_BYTES or self.count >= self.max_requests
         ):
             self._open_new()
         self.fh.write(encoded.decode("utf-8"))
@@ -215,10 +229,28 @@ def main():
         "exhaust the default 4096 mid-table.",
     )
     parser.add_argument(
+        "--n",
+        type=int,
+        help="Completions per request. Sampling experiments ask for all N samples of a "
+        "crop in one request rather than N requests, so the image is uploaded once.",
+    )
+    parser.add_argument(
         "--top-p",
         type=float,
         help="Override the preset's top_p. The lightonocr preset bakes in 0.9, so "
         "cross-model sampling experiments pass 1.0 to sample every model the same way.",
+    )
+    parser.add_argument(
+        "--chunk-requests",
+        type=int,
+        default=MAX_CHUNK_REQUESTS,
+        help="Requests per chunk file. Link mode wants small chunks: Doubleword fetches "
+        "every linked image while accepting a file (~0.33 s each, one at a time), but "
+        "accepts separate files in parallel.",
+    )
+    parser.add_argument(
+        "--image-keys",
+        help="image_keys.csv from upload_images.py: send signed R2 links instead of base64",
     )
     args = parser.parse_args()
 
@@ -229,6 +261,8 @@ def main():
         preset = {**preset, "extra_body": {**preset["extra_body"], "max_tokens": args.max_tokens}}
     if args.top_p is not None:
         preset = {**preset, "extra_body": {**preset["extra_body"], "top_p": args.top_p}}
+    if args.n is not None:
+        preset = {**preset, "extra_body": {**preset["extra_body"], "n": args.n}}
     if args.no_resize:
         effective_max_long_side = None
     else:
@@ -267,7 +301,28 @@ def main():
 
     has_custom_id_col = "custom_id" in df.columns
 
-    writer = ChunkWriter(input_dir, project_root)
+    if args.image_keys:
+        # Link mode: the images are already in R2 under their content hash, so a
+        # request carries a signed link. One link per image, reused by every
+        # request for it, lets Doubleword fetch and process each image once.
+        from dotenv import load_dotenv
+        from upload_images import r2_client
+
+        load_dotenv(project_root / ".env")
+        s3, bucket = r2_client(), os.environ["R2_BUCKET"]
+        keys = pd.read_csv(project_root / args.image_keys)
+        keys = keys[keys.max_long_side == (effective_max_long_side or 0)].set_index("crop_path").key
+        absent = sorted(set(df.crop_path) - set(keys.index))
+        if absent:
+            print(
+                f"Error: {len(absent)} crop(s) have no uploaded image at this resize cap "
+                f"({effective_max_long_side or 'none'}), e.g. {absent[:3]}. Run upload_images.py.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        links = {}
+
+    writer = ChunkWriter(input_dir, project_root, args.chunk_requests)
     # Cache the encoded bytes per crop. Beyond avoiding redundant re-encoding
     # when a manifest references the same image many times (e.g. N-sample
     # self-consistency runs), this guarantees every request for a given crop
@@ -291,13 +346,23 @@ def main():
             n_missing += 1
             continue
         custom_id = row.custom_id if has_custom_id_col else crop_file.stem
+        if args.image_keys:
+            if row.crop_path not in links:
+                links[row.crop_path] = s3.generate_presigned_url(
+                    "get_object",
+                    Params={"Bucket": bucket, "Key": keys[row.crop_path]},
+                    ExpiresIn=LINK_EXPIRY_S,
+                )
+            writer.add(build_request(custom_id, links[row.crop_path], preset))
+            n_ok += 1
+            continue
         if reuses_crops:
             if crop_file not in encode_cache:
                 encode_cache[crop_file] = encode_crop(crop_file, effective_max_long_side)
             image_bytes = encode_cache[crop_file]
         else:
             image_bytes = encode_crop(crop_file, effective_max_long_side)
-        writer.add(build_request(custom_id, image_bytes, preset))
+        writer.add(build_request(custom_id, data_url(image_bytes), preset))
         n_ok += 1
     writer.close()
 

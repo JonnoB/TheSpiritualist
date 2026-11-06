@@ -1,9 +1,9 @@
 # Runs in the project venv, like notebooks/dataset_analysis.py:
 #
-#     marimo edit notebooks/magic_mentions.py
+#     marimo edit "notebooks/magic_the schisming.py"
 #
 # No PEP-723 header, so marimo will not offer to sandbox it. Everything it needs
-# (pandas, seaborn, matplotlib) is in the project venv already.
+# (pandas, seaborn, matplotlib, Pillow) is in the project venv already.
 
 import marimo
 
@@ -14,28 +14,29 @@ app = marimo.App(width="medium")
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    # Reading the "magic" articles
+    # Why does *magic* rise after 1875?
 
-    `dataset_analysis.py` counts keywords per issue and shows a jump in *magic*.
-    This notebook is the follow-up: it pulls every article in the corpus that says
-    *magic*, so the ones behind a spike can actually be read, and flags the
-    vocabulary that would place a given article in the 1875 split between the
-    spiritualists and the emerging occultists — Olcott, Blavatsky, the *Banner of
-    Light*, the Theosophical Society, "elementaries", "adepts".
+    `dataset_analysis.py` counts keywords per issue and shows the rate of *magic*
+    climbing several-fold from late 1875. This notebook explains the rise.
 
-    The default window is **September–December 1875**. Nothing below hardcodes it
-    beyond the initial value of the date picker.
+    Most of the increase is book adverts that ran
+    every issue (Davis's *Magic Staff*, the chapter list of Gregory's *Animal
+    Magnetism*, the Hadji's "magicians of Whitechapel"). Prose use of the word
+    also rises, and most of that rise is text about the Theosophy controversy,
+    which starts with the issue of 5 November 1875.
 
-    Extraction is expensive (236k regions, normalised and regrouped), so it runs
-    once and is cached to `data/production/magic_mentions.parquet`. Re-running or
-    tweaking the notebook reads the parquet back; flip `REBUILD` to rebuild it.
+    The notebook runs in four parts: extraction, the time series, the
+    decomposition behind the paper's two tables, and a browser for checking
+    any article against the printed page.
 
-    **Grain.** The corpus is regions, but an article is what you read, so regions
-    are regrouped into articles first: within a page, a `headline` region that does
+    The corpus is regions, but an article is what you read, so regions
+    are regrouped into articles: within a page, a `headline` region that does
     not follow another headline starts a new article, and the `text`, `list` and
-    `table` regions after it in reading order are its body. Running heads (`header`)
-    are dropped. Articles that continue across a page break come out as two
-    articles — the corpus carries no continuation marker to join them on.
+    `table` regions after it in reading order are its body. Running heads
+    (`header`) are dropped. Articles that continue across a page break come out
+    as two articles — the corpus carries no continuation marker to join them on.
+    Because that is a heuristic, the prose result is also checked at region and
+    page level, which need no article boundaries.
     """)
     return
 
@@ -43,88 +44,128 @@ def _(mo):
 @app.cell
 def _():
     import html
+    import io
     import re
     import unicodedata
     from pathlib import Path
 
     import marimo as mo
-    import matplotlib.pyplot as plt
     import pandas as pd
-    import seaborn as sns
+    import plotnine as p9
+    from PIL import Image, ImageDraw
 
-    sns.set_theme(style="whitegrid")
-    return Path, html, mo, pd, plt, re, unicodedata
-
-
-@app.cell
-def _():
-    """What counts as a mention, and what counts as corroborating vocabulary."""
-
-    # Wider than the keyword notebook's `\bmagic\b`: that pattern is what produced
-    # the spike, but "magical", "magician" and "art magic" belong to the same
-    # argument. The exact surface form is kept on every row, and `strict` marks the
-    # ones the original count would have seen.
-    MAGIC = r"magic\w*"
-
-    # The 1875 vocabulary. Counted per article, over the whole article, so a hit
-    # means the word shares an article with a mention of magic -- not that it sits
-    # next to it.
-    CONTEXT_TERMS = {
-        "olcott": r"olcott",
-        "blavatsky": r"blavatsk\w*",
-        "banner_of_light": r"banner of light",
-        "theosophy": r"theosoph\w*",
-        "elementaries": r"elementar\w*",
-        "adept": r"adepts?",
-        "occult": r"occult\w*",
-        "kabbalah": r"(?:kabbal|cabbal)\w*",
-        "katie_king": r"katie king",
-        "holmes": r"holmes",
-    }
-
-    # The four terms the schism hypothesis actually rests on; the rest are
-    # supporting. Used for the "corroborated" filter below.
-    SCHISM_TERMS = ["olcott", "blavatsky", "banner_of_light", "theosophy"]
-
-    # Same guard as the keyword notebook: a region cannot hold more text than its
-    # pixels allow, and one collapsed decode can dominate a count on its own.
-    CHARS_PER_MPX_MAX = 10_000
-
-    # Characters either side of a match in the concordance.
-    KWIC_WIDTH = 90
-
-    # A headline that comes back issue after issue is standing matter -- the book
-    # adverts, the subscription notice, the contents block -- not an article
-    # someone wrote that week. Nearly half the 1875 mentions of magic are book
-    # titles in the "BOOKS ON SPIRITUALISM..." advert, which recurs in 20 issues.
-    RECUR_MIN = 10
-    return (
-        CHARS_PER_MPX_MAX,
-        CONTEXT_TERMS,
-        KWIC_WIDTH,
-        MAGIC,
-        RECUR_MIN,
-        SCHISM_TERMS,
-    )
+    return Image, ImageDraw, Path, html, io, mo, p9, pd, re, unicodedata
 
 
 @app.cell
 def _(Path):
     """Paths, and the switch that forces the extraction to run again."""
     ROOT = Path(__file__).resolve().parent.parent
-    DATASET = ROOT / "data/production/final_dataset.parquet"
+    DATASET = ROOT / "data/production_240/final_dataset.parquet"
     DATES = ROOT / "data/issue_date_mapping.csv"
-    KEYWORD_COUNTS = ROOT / "data/production/keyword_counts_by_issue.csv"
-    CACHE = ROOT / "data/production/magic_mentions.parquet"
+    KEYWORD_COUNTS = ROOT / "data/production_240/keyword_counts_by_issue.csv"
+    REGIONS_CACHE = ROOT / "data/production_240/magic_regions.parquet"
+    MENTIONS_CACHE = ROOT / "data/production_240/magic_mentions.parquet"
     FIG_DIR = ROOT / "data/figures"
 
     REBUILD = False
-    return CACHE, DATASET, DATES, FIG_DIR, KEYWORD_COUNTS, REBUILD
+    return (
+        DATASET,
+        DATES,
+        FIG_DIR,
+        KEYWORD_COUNTS,
+        MENTIONS_CACHE,
+        REBUILD,
+        REGIONS_CACHE,
+        ROOT,
+    )
 
 
 @app.cell
-def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
-    """The extraction itself, as one function so the cache cell can skip it."""
+def _(pd):
+    """Every rule in the notebook. The caches hold none of them, so changing a
+    rule here takes effect on the next run without a rebuild."""
+
+    # Wider than the keyword notebook's `\bmagic\b`: "magical", "magician" and
+    # "art magic" belong to the same argument. `strict` on each mention marks the
+    # ones the keyword count would have seen.
+    MAGIC = r"magic\w*"
+
+    # Same guard as the keyword notebook: a region cannot hold more text than its
+    # pixels allow, and one collapsed decode can dominate a count on its own.
+    CHARS_PER_MPX_MAX = 15_625  # 10,000 at 300 DPI; crops are now 240 DPI, 0.64 of the pixels
+
+    # Characters either side of a match in the concordance line.
+    KWIC_WIDTH = 90
+
+    # What makes text Theosophy-related. The one list: it drives the bins, the
+    # tables and the highlighting. Art Magic (1876) is in deliberately -- edited by
+    # Emma Hardinge Britten, a founding member of the Theosophical Society.
+    THEOSOPHY_TERMS = {
+        "olcott": r"olcott",
+        "blavatsky": r"blavatsk\w*",
+        "theosophy": r"theosoph\w*",
+        "isis_unveiled": r"isis unveiled",
+        "elementaries": r"elementaries|elementals?",
+        "adepts": r"adepts?",
+        "art_magic": r"art.?magic",
+    }
+    THEOSOPHY_LINK = r"\b(?:" + "|".join(THEOSOPHY_TERMS.values()) + r")\b"
+
+    # Period vocabulary that is worth seeing while reading but does not decide a
+    # bin. The Banner of Light is the other side of the dispute, and is quoted on
+    # every subject besides.
+    HIGHLIGHT_TERMS = {
+        "banner_of_light": r"banner of light",
+        "occult": r"occult\w*",
+        "kabbalah": r"(?:kabbal|cabbal)\w*",
+        "katie_king": r"katie king",
+        "holmes": r"holmes",
+    }
+
+    # Adverts. Matched on the mention's own concordance line: phrases that only
+    # occur in the adverts that ran week after week.
+    ADVERT_IN_CONTEXT = (
+        r"magic staff|magic crystal|magic mirror|egyptian\s+magic|insanity,?\s+magic"
+        r"|magic,? divination|lucid subjects|magic of science|magicians of\s+white.?chapel"
+        r"|therap\w*,? magic|alchemy,? magic"
+    )
+    # Matched on the whole article, for the advert blocks whose magic line is
+    # mangled by OCR but whose surrounding text is not.
+    ADVERT_IN_ARTICLE = r"gregory.*mesmeri|mesmeri.*gregory|white.?chapel.*hadji|hadji.*white.?chapel"
+    # Regions only: a region with this many prices ("7s. 6d.") is a book list.
+    # Articles do not get this test, which is the one known difference between
+    # the article and region advert rules.
+    PRICE = r"\d+s\.\s?\d*d?\."
+    ADVERT_PRICES_MIN = 3
+
+    # The issue that first names the Theosophical Society (page 137190999),
+    # asserted against the whole corpus below. "after" starts with that issue.
+    # 1882 has only two issues and is left out.
+    FIRST_THEOSOPHY_ISSUE = pd.Timestamp("1875-11-05")
+    PERIODS = {
+        "before": (pd.Timestamp("1869-01-01"), FIRST_THEOSOPHY_ISSUE - pd.Timedelta(days=1)),
+        "after": (FIRST_THEOSOPHY_ISSUE, pd.Timestamp("1880-12-31")),
+    }
+    return (
+        ADVERT_IN_ARTICLE,
+        ADVERT_IN_CONTEXT,
+        ADVERT_PRICES_MIN,
+        CHARS_PER_MPX_MAX,
+        FIRST_THEOSOPHY_ISSUE,
+        HIGHLIGHT_TERMS,
+        KWIC_WIDTH,
+        MAGIC,
+        PERIODS,
+        PRICE,
+        THEOSOPHY_LINK,
+        THEOSOPHY_TERMS,
+    )
+
+
+@app.cell
+def _(CHARS_PER_MPX_MAX, KWIC_WIDTH, MAGIC, re, unicodedata):
+    """The extraction, as functions so the cache cell can skip them."""
 
     def readable(text: str) -> str:
         """Region text as prose: markup out, hyphenation healed, case kept.
@@ -145,25 +186,26 @@ def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
         text = unicodedata.normalize("NFKC", text)
         return re.sub(r"\s+", " ", text).strip()
 
-    def build_magic_mentions(pd, dataset, dates_csv):
+    def load_regions(pd, dataset, dates_csv):
+        """Every region, dated, collapse-guarded, in reading order, as prose."""
         df = pd.read_parquet(
             dataset,
             columns=[
-                "custom_id", "page_id", "issue_folder", "raw_path",
-                "label", "read_order", "crop_w", "crop_h", "text",
+                "page_id", "issue_folder", "raw_path", "label", "read_order",
+                "bx", "by", "bw", "bh", "crop_w", "crop_h", "text",
             ],
         )
 
         # Same date source as every other notebook: the parsed NLS inventory,
         # which carries the manual correction for issue 238.
         issue_dates = pd.read_csv(dates_csv, dtype={"folder": str})[
-            ["folder", "standardised_date", "date_precision", "issue_number"]
+            ["folder", "standardised_date", "issue_number"]
         ]
         issue_dates["date"] = pd.to_datetime(
             issue_dates["standardised_date"], format="ISO8601"
         )
         df = df.merge(
-            issue_dates.rename(columns={"folder": "issue_folder"}),
+            issue_dates.drop(columns="standardised_date").rename(columns={"folder": "issue_folder"}),
             on="issue_folder",
             how="left",
         )
@@ -176,32 +218,34 @@ def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
 
         # Reading order is (issue, page, read_order). page_id is a fixed-width NLS
         # identifier that ascends through the issue, so it sorts as a string.
-        df = df.sort_values(
-            ["issue_folder", "page_id", "read_order"], ignore_index=True
-        )
+        df = df.sort_values(["issue_folder", "page_id", "read_order"], ignore_index=True)
         df["prose"] = df.text.map(readable)
+        return df.drop(columns=["text", "crop_w", "crop_h"])
+
+    def build_magic_mentions(pd, regions):
+        """One row per mention of magic, each carrying its whole article."""
+        df = regions
 
         # An article starts at a headline that does not follow another headline,
         # so a title and its standfirst stay together instead of splitting.
         _is_head = df.label.eq("headline")
         _starts = _is_head & ~_is_head.groupby(df.page_id).shift(fill_value=False)
-        df["article_id"] = (
-            df.page_id + "-" + _starts.groupby(df.page_id).cumsum().astype(str).str.zfill(2)
+        df = df.assign(
+            article_id=df.page_id
+            + "-"
+            + _starts.groupby(df.page_id).cumsum().astype(str).str.zfill(2)
         )
 
         body = df[~df.label.isin(["headline", "header", "image"])]
-        articles = (
-            body.groupby("article_id", as_index=False)
-            .agg(
-                issue_folder=("issue_folder", "first"),
-                issue_number=("issue_number", "first"),
-                date=("date", "first"),
-                page_id=("page_id", "first"),
-                raw_path=("raw_path", "first"),
-                read_order=("read_order", "first"),
-                n_regions=("prose", "size"),
-                body=("prose", lambda s: "\n\n".join(s)),
-            )
+        articles = body.groupby("article_id", as_index=False).agg(
+            issue_folder=("issue_folder", "first"),
+            issue_number=("issue_number", "first"),
+            date=("date", "first"),
+            page_id=("page_id", "first"),
+            raw_path=("raw_path", "first"),
+            read_order=("read_order", "first"),
+            n_regions=("prose", "size"),
+            body=("prose", lambda s: "\n\n".join(s)),
         )
         headlines = (
             df[_is_head].groupby("article_id")["prose"].apply(" — ".join).rename("headline")
@@ -211,30 +255,9 @@ def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
         articles["article_text"] = articles.headline + "\n\n" + articles.body
         print(f"{len(articles):,} articles across {articles.issue_folder.nunique()} issues")
 
-        # How many issues carry this headline. Counted over every article in the
-        # corpus, not just the ones that say magic, so the denominator is right.
-        # Matched on a squashed prefix, because OCR varies in the tail of a long
-        # advert headline. Articles whose headline was never segmented share the
-        # "[no headline]" placeholder and are not standing matter, so they are
-        # pinned to 1 rather than being counted as the largest recurring block.
-        _key = (
-            articles.headline.str.lower()
-            .str.replace(r"[^a-z0-9 ]", "", regex=True)
-            .str.slice(0, 50)
-            .str.strip()
-        )
-        articles["headline_recurs"] = _key.map(
-            articles.groupby(_key).issue_folder.nunique()
-        ).where(articles.headline.ne("[no headline]"), 1)
-
-        # Only the articles that say magic go any further.
         hits = articles[articles.article_text.str.contains(MAGIC, case=False, regex=True)].copy()
-        hits["n_magic"] = hits.article_text.str.count(rf"\b{MAGIC}\b", flags=re.I)
+        hits["n_magic"] = hits.article_text.str.count(rf"(?i)\b{MAGIC}\b")
         hits = hits[hits.n_magic > 0].reset_index(drop=True)
-
-        lower = hits.article_text.str.lower()
-        for _name, _pattern in CONTEXT_TERMS.items():
-            hits[_name] = lower.str.count(rf"\b{_pattern}\b")
         print(f"{len(hits):,} articles mention magic ({int(hits.n_magic.sum()):,} mentions)")
 
         # One row per mention, carrying its article with it. The article text is
@@ -242,13 +265,12 @@ def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
         # absorbs that, and it keeps the cache to a single self-contained table.
         _pattern = re.compile(rf"\b{MAGIC}\b", re.I)
         rows = []
-        for _i, _art in hits.iterrows():
+        for _art in hits.itertuples():
             for _m in _pattern.finditer(_art.article_text):
                 _s, _e = _m.span()
                 rows.append(
                     {
                         "article_id": _art.article_id,
-                        "surface": _m.group(0),
                         "strict": _m.group(0).lower() == "magic",
                         "pos": _s,
                         "before": _art.article_text[max(0, _s - KWIC_WIDTH):_s].replace("\n", " "),
@@ -267,27 +289,43 @@ def _(CHARS_PER_MPX_MAX, CONTEXT_TERMS, KWIC_WIDTH, MAGIC, re, unicodedata):
         )
         return mentions
 
-    return (build_magic_mentions,)
+    return build_magic_mentions, load_regions
 
 
 @app.cell
-def _(CACHE, DATASET, DATES, REBUILD, build_magic_mentions, pd):
-    """Load the cache, or build it once and write it."""
-    if CACHE.exists() and not REBUILD:
-        mentions = pd.read_parquet(CACHE)
-        print(f"loaded {len(mentions):,} mentions from {CACHE.name}")
+def _(
+    DATASET,
+    DATES,
+    MENTIONS_CACHE,
+    REBUILD,
+    REGIONS_CACHE,
+    build_magic_mentions,
+    load_regions,
+    pd,
+):
+    """Load both caches, or build them once and write them.
+
+    Both are rule-free: the regions as prose, and the mentions with their
+    articles. Bins and flags are computed from them on every run.
+    """
+    if REGIONS_CACHE.exists() and MENTIONS_CACHE.exists() and not REBUILD:
+        regions = pd.read_parquet(REGIONS_CACHE)
+        mentions = pd.read_parquet(MENTIONS_CACHE)
+        print(f"loaded {len(regions):,} regions and {len(mentions):,} mentions")
     else:
-        mentions = build_magic_mentions(pd, DATASET, DATES)
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        mentions.to_parquet(CACHE, index=False)
-        print(f"wrote {len(mentions):,} mentions -> {CACHE}")
+        regions = load_regions(pd, DATASET, DATES)
+        mentions = build_magic_mentions(pd, regions)
+        REGIONS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        regions.to_parquet(REGIONS_CACHE, index=False)
+        mentions.to_parquet(MENTIONS_CACHE, index=False)
+        print(f"wrote {len(regions):,} regions and {len(mentions):,} mentions")
 
     print(
         f"{mentions.article_id.nunique():,} articles, "
         f"{mentions.date.min():%Y-%m-%d} to {mentions.date.max():%Y-%m-%d}, "
         f"{int(mentions.strict.sum()):,} of {len(mentions):,} are the bare word"
     )
-    return (mentions,)
+    return mentions, regions
 
 
 @app.cell(hide_code=True)
@@ -299,309 +337,534 @@ def _(mo):
 
 
 @app.cell
-def _(FIG_DIR, KEYWORD_COUNTS, mentions, pd, plt):
-    """Magic across the whole run, with the window under inspection shaded.
+def _(FIG_DIR, FIRST_THEOSOPHY_ISSUE, KEYWORD_COUNTS, p9, pd):
+    """Magic across the whole run, with the split at the first Theosophy issue.
 
-    Rate per million words rather than raw counts, because issues differ in
-    length, and it is the series the keyword notebook plots — this is the same
-    curve, drawn large enough to locate a spike on a calendar. The rates are read
-    from `keyword_counts_by_issue.csv` when it is there; without it the raw
-    per-issue mention count is plotted instead, which is honest but length-biased.
+    Rate per million words, because issues differ in length; it is the series the
+    keyword notebook plots (the bare word only), drawn large enough to place the
+    split on a calendar.
     """
-    if KEYWORD_COUNTS.exists():
-        _series = pd.read_csv(KEYWORD_COUNTS, parse_dates=["date"])
-        _series = _series[_series.keyword == "magic"].sort_values("date")
-        _y, _label = "per_million_words", "mentions per million words"
-    else:
-        _series = (
-            mentions.groupby("date", as_index=False)
-            .size()
-            .rename(columns={"size": "count"})
-        )
-        _y, _label = "count", "mentions per issue (not length-adjusted)"
+    _series = pd.read_csv(KEYWORD_COUNTS, parse_dates=["date"])
+    _series = _series[_series.keyword == "magic"].sort_values("date")
 
-    _fig, _ax = plt.subplots(figsize=(9, 3.4))
-    _ax.axvspan(
-        pd.Timestamp("1875-09-01"),
-        pd.Timestamp("1875-12-31"),
-        color="#e8a33d",
-        alpha=0.18,
-        lw=0,
-        zorder=0,
+    magic_timeseries_plot = (
+        p9.ggplot(_series, p9.aes("date", "per_million_words"))
+        + p9.geom_vline(xintercept=FIRST_THEOSOPHY_ISSUE, colour="#8a6320", linetype="dashed")
+        + p9.geom_line(colour="#4a6fa5", size=0.8)
+        + p9.annotate(
+            "text",
+            # Just left of the line, level with the top of the series.
+            x=FIRST_THEOSOPHY_ISSUE - pd.Timedelta(days=40),
+            y=_series.per_million_words.max(),
+            label=f"First mention of Theosophy\n{FIRST_THEOSOPHY_ISSUE:%-d %B %Y}",
+            ha="right",
+            va="top",
+            size=12,
+            colour="#8a6320",
+        )
+        + p9.scale_x_datetime(date_labels="%Y")
+        + p9.labs(
+            title="“Magic” across the run of The Spiritualist",
+            x="",
+            y="mentions per million words",
+        )
+        + p9.theme_bw()
+        + p9.theme(figure_size=(9, 3.4))
     )
-    _ax.plot(_series.date, _series[_y], color="#4a6fa5", lw=1.6)
-    _ax.annotate(
-        "Sep–Dec 1875",
-        xy=(pd.Timestamp("1875-11-01"), _ax.get_ylim()[1]),
-        xytext=(0, -10),
-        textcoords="offset points",
-        ha="center",
-        va="top",
-        fontsize=8,
-        color="#8a6320",
-    )
-    _ax.set_xlabel("")
-    _ax.set_ylabel(_label)
-    _ax.set_title("“magic” across the run of The Spiritualist")
-    _fig.tight_layout()
     FIG_DIR.mkdir(parents=True, exist_ok=True)
-    _fig.savefig(FIG_DIR / "magic_timeseries.png", dpi=200)
-    _fig
+    magic_timeseries_plot.save(FIG_DIR / "magic_timeseries.png", dpi=300, verbose=False)
+    magic_timeseries_plot.draw()
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## The window
+    ## What the rise is made of
 
-    Set the range and the two filters: whether to drop standing matter — the
-    book adverts, whose stock and titles put *magic* in the paper every week
-    without anyone arguing about it — and whether to keep only the articles
-    that also name one of Olcott, Blavatsky, the *Banner of Light* or
-    theosophy. Everything below follows these controls.
+    The run is split at the issue that first names the Theosophical Society
+    (1875-11-05, page 137190999): *before* is every issue up to it, *after* is
+    that issue onwards. Every mention of magic is put in one of three bins:
+
+    * **advert** — one of the adverts that put magic in the paper week after
+      week: the Davis list (*Magic Staff*), the chapter list of Gregory's
+      *Animal Magnetism* (magic crystal, magic mirror, Egyptian magic …), the
+      press notices for the Hadji's "magicians of Whitechapel", and the rare-books
+      small ad;
+    * **theosophy** — prose in an article that also names any of
+      `THEOSOPHY_TERMS`: Olcott, Blavatsky, theosophy, *Isis Unveiled*,
+      elementaries, adepts or *Art Magic*;
+    * **other** — the rest of the prose.
+
+    The question is how much of the change in the rate of magic each bin
+    accounts for. The bins are keyword rules, so the split is approximate.
     """)
     return
-
-
-@app.cell
-def _(mo):
-    window = mo.ui.date_range(
-        start="1869-11-19",
-        stop="1882-12-31",
-        value=("1875-09-01", "1875-12-31"),
-        label="issue date",
-    )
-    drop_standing = mo.ui.switch(value=True, label="drop standing matter")
-    corroborated_only = mo.ui.switch(label="only articles naming a schism figure")
-    mo.hstack(
-        [window, drop_standing, corroborated_only], justify="start", gap=2, wrap=True
-    )
-    return corroborated_only, drop_standing, window
 
 
 @app.cell
 def _(
-    RECUR_MIN,
-    SCHISM_TERMS,
-    corroborated_only,
-    drop_standing,
+    ADVERT_IN_ARTICLE,
+    ADVERT_IN_CONTEXT,
+    KEYWORD_COUNTS,
+    PERIODS,
+    THEOSOPHY_LINK,
     mentions,
     pd,
-    window,
 ):
-    """Apply the controls once; every cell below reads `win`."""
-    _lo, _hi = (pd.Timestamp(_d) for _d in window.value)
-    win = mentions[mentions.date.between(_lo, _hi)].copy()
-    win["schism_terms"] = win[SCHISM_TERMS].sum(axis=1)
-    win["standing"] = win.headline_recurs >= RECUR_MIN
+    """Every mention in one bin, and the words each period has to divide by."""
+    _ctx = (
+        (mentions.before + " " + mentions.match + " " + mentions.after)
+        .str.lower()
+        .str.replace(r"\s+", " ", regex=True)
+    )
+    _art = mentions.article_text.str.lower().str.replace("\n", " ")
 
-    _n_all = len(win)
-    if drop_standing.value:
-        win = win[~win.standing]
-    if corroborated_only.value:
-        win = win[win.schism_terms > 0]
-    win = win.reset_index(drop=True)
-    print(f"{len(win)} of {_n_all} mentions in the window kept")
-    return (win,)
+    sources = mentions[["article_id", "page_id", "date"]].copy()
+    sources["source"] = "other"
+    sources.loc[_art.str.contains(THEOSOPHY_LINK), "source"] = "theosophy"
+    sources.loc[
+        _ctx.str.contains(ADVERT_IN_CONTEXT) | _art.str.contains(ADVERT_IN_ARTICLE),
+        "source",
+    ] = "advert"
+
+    # Words per period, over the whole issue (adverts included), from the same
+    # per-issue table the time series uses. Every keyword row carries the issue's
+    # word count, so one keyword's rows are enough.
+    _words = pd.read_csv(KEYWORD_COUNTS, parse_dates=["date"])
+    _words = _words[_words.keyword == "magic"]
+    period_words = {
+        _p: _words[_words.date.between(*_r)].n_words.sum() for _p, _r in PERIODS.items()
+    }
+
+    def per_period(units):
+        """Rate per million words of each bin in each period, from a frame with
+        `date` and `source`; one row per unit, however the unit is defined."""
+        return pd.DataFrame(
+            {
+                _p: units[units.date.between(*_r)].source.value_counts()
+                / period_words[_p]
+                * 1e6
+                for _p, _r in PERIODS.items()
+            }
+        ).fillna(0)
+
+    return per_period, sources
 
 
-@app.cell(hide_code=True)
-def _(CONTEXT_TERMS, SCHISM_TERMS, mo, win, window):
-    """Does the co-occurrence hold up in the selected window?"""
-    _lo, _hi = window.value
-    _arts = win.drop_duplicates("article_id")
-    _n_arts = len(_arts)
+@app.cell
+def _(mo, per_period, sources):
+    """Mentions: how much of the change each bin accounts for."""
+    _t = per_period(sources).reindex(["advert", "theosophy", "other"])
+    _t.loc["total"] = _t.sum()
+    _t["increase"] = _t.after - _t.before
+    # Each bin's increase over the total increase, so the bins sum to 1.
+    _t["share of total increase"] = _t.increase / _t.loc["total", "increase"]
+    decomposition = _t
 
-    if _n_arts == 0:
-        _body = "No article in this window mentions magic."
-    else:
-        _rows = "\n".join(
-            f"| {'**' if _t in SCHISM_TERMS else ''}{_t.replace('_', ' ')}"
-            f"{'**' if _t in SCHISM_TERMS else ''} "
-            f"| {int(_arts[_t].sum())} "
-            f"| {int((_arts[_t] > 0).sum())} "
-            f"| {100 * (_arts[_t] > 0).mean():.0f}% |"
-            for _t in CONTEXT_TERMS
-        )
-        _body = (
-            f"**{len(win)} mentions of magic in {_n_arts} articles**, "
-            f"{_lo} to {_hi}. "
-            f"{int((_arts.schism_terms > 0).sum())} of those articles "
-            f"({100 * (_arts.schism_terms > 0).mean():.0f}%) also name Olcott, "
-            "Blavatsky, the *Banner of Light* or theosophy.\n\n"
-            "| term | mentions | articles | share of articles |\n"
-            "|---|---:|---:|---:|\n" + _rows
-        )
+    _prose = _t.loc[["theosophy", "other"]].sum()
+    mo.vstack(
+        [
+            mo.md(
+                "### Mentions per million words\n\n"
+                f"Magic goes from {_t.loc['total', 'before']:.0f} to "
+                f"{_t.loc['total', 'after']:.0f} per million words. In prose "
+                f"alone it goes from {_prose.before:.0f} to {_prose.after:.0f} "
+                f"({_prose.after / _prose.before:.1f}×), and theosophy accounts for "
+                f"{_t.loc['theosophy', 'increase'] / _prose.increase:.0%} of that rise.\n\n"
+                "*share of total increase* is a bin's increase divided by the "
+                "increase of the total, so the three bins sum to 1."
+            ),
+            mo.ui.table(
+                _t.round({"before": 1, "after": 1, "increase": 1, "share of total increase": 2})
+                .reset_index(names="source"),
+                selection=None,
+            ),
+        ]
+    )
+    return (decomposition,)
 
-    mo.md("### Co-occurrence\n\n" + _body)
+
+@app.cell
+def _():
+    302/42
+
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Concordance
+    ### Does it depend on what an article is?
 
-    Every mention in the window with its immediate context, for a first pass.
-    The reader below is the one to use for a whole article.
+    The theosophy bin is a co-occurrence inside an article, and the articles
+    are a heuristic. So the prose comparison is repeated on two units that need
+    no article boundaries at all:
+
+    * **region** — one layout block, usually a paragraph. Smaller than an
+      article, so it misses magic and Olcott in different paragraphs of the same
+      piece: a lower bound on theosophy.
+    * **page** — all the prose regions on a page pooled. Larger than an
+      article, so it joins unrelated pieces that share a page: an upper bound.
+
+    A region is an advert if it carries one of the advert phrases or
+    `ADVERT_PRICES_MIN` or more prices (`7s. 6d.`); the price test is cruder than
+    the article rule, so some advert lists leak into region-level "other".
     """)
     return
 
 
 @app.cell
-def _(mo, win):
-    mo.ui.table(
-        win[["date", "issue_number", "page_id", "headline", "kwic", "schism_terms"]].assign(
-            date=win.date.dt.strftime("%Y-%m-%d"),
-            headline=win.headline.str.slice(0, 60),
+def _(
+    ADVERT_IN_ARTICLE,
+    ADVERT_IN_CONTEXT,
+    ADVERT_PRICES_MIN,
+    FIRST_THEOSOPHY_ISSUE,
+    MAGIC,
+    PRICE,
+    THEOSOPHY_LINK,
+    regions,
+):
+    """Region-level flags: magic count, advert, theosophy."""
+    _df = regions[~regions.label.isin(["header", "image"])]
+    _low = _df.prose.str.lower()
+
+    # 137084026_011 (1875-04-30) is a misread: the box crop cuts the line in half, and
+    # the print says "Dialectical Society". Greedy OCR made it "Theosophical".
+    _first = _df.date[
+        _low.str.contains(r"theosophical\s+society")
+        & ~_low.str.contains(r"sub-committees of the theosophical society")
+    ].min()
+    assert _first == FIRST_THEOSOPHY_ISSUE, f"first Theosophical Society mention is {_first:%Y-%m-%d}"
+
+    flagged = _df.assign(
+        n_magic=_low.str.count(rf"\b{MAGIC}\b"),
+        region_advert=(
+            _low.str.contains(ADVERT_IN_CONTEXT)
+            | _low.str.contains(ADVERT_IN_ARTICLE)
+            | (_low.str.count(PRICE) >= ADVERT_PRICES_MIN)
         ),
-        selection=None,
-        page_size=25,
+        theosophy=_low.str.contains(THEOSOPHY_LINK),
+    )
+    prose_regions = flagged[~flagged.region_advert][["page_id", "date", "n_magic", "theosophy"]]
+    # Every region that says magic, advert or not, with its box for the browser.
+    magic_regions = flagged[flagged.n_magic > 0]
+    print(f"{(prose_regions.n_magic > 0).sum():,} prose regions say magic")
+    return magic_regions, prose_regions
+
+
+@app.cell
+def _(mo, pd, per_period, prose_regions, sources):
+    """The prose comparison at four units: mentions, then units smallest to largest."""
+
+    def _binned(units):
+        return units.assign(source=units.theosophy.map({True: "theosophy", False: "other"}))
+
+    _prose = sources[sources.source != "advert"]
+    _units = {
+        "mention": _prose,
+        "region": _binned(prose_regions[prose_regions.n_magic > 0]),
+        "article": _prose.groupby("article_id", as_index=False).agg(
+            date=("date", "first"),
+            source=("source", lambda s: "theosophy" if s.eq("theosophy").any() else "other"),
+        ),
+        "page": _binned(
+            prose_regions.groupby("page_id", as_index=False)
+            .agg(date=("date", "first"), n_magic=("n_magic", "sum"), theosophy=("theosophy", "max"))
+            .query("n_magic > 0")
+        ),
+    }
+
+    _rows = []
+    for _name, _u in _units.items():
+        _t = per_period(_u).reindex(["theosophy", "other"]).fillna(0)
+        _all = _t.sum()
+        _rows.append(
+            {
+                "unit": _name,
+                "prose before": _all.before,
+                "prose after": _all.after,
+                "theosophy before": _t.loc["theosophy", "before"],
+                "theosophy after": _t.loc["theosophy", "after"],
+                "theosophy share after": _t.loc["theosophy", "after"] / _all.after,
+                # As in the mentions table, but over the prose increase only.
+                "theosophy share of prose increase": (
+                    _t.loc["theosophy", "after"] - _t.loc["theosophy", "before"]
+                )
+                / (_all.after - _all.before),
+            }
+        )
+    unit_comparison = pd.DataFrame(_rows)
+
+    mo.vstack(
+        [
+            mo.md(
+                "Units per million words. Mentions count every occurrence; the "
+                "other three count each unit once, however often it says magic."
+            ),
+            mo.ui.table(unit_comparison.round(2), selection=None),
+        ]
+    )
+    return (unit_comparison,)
+
+
+@app.cell
+def _(PERIODS, decomposition, mo, unit_comparison):
+    """Both tables as LaTeX (booktabs), to copy into the paper."""
+    _before = f"issues to {PERIODS['before'][1]:%-d %b %Y}"
+    _after = f"{PERIODS['after'][0]:%-d %b %Y}--{PERIODS['after'][1]:%-d %b %Y}"
+
+    _names = {
+        "advert": "Adverts",
+        "theosophy": "Prose: Theosophy",
+        "other": "Prose: other",
+        "total": "Total",
+    }
+    _body = []
+    for _src, _r in decomposition.iterrows():
+        if _src == "total":
+            _body.append(r"\midrule")
+        _body.append(
+            f"{_names[_src]} & {_r.before:.0f} & {_r.after:.0f} & {_r.increase:.0f} "
+            rf"& {100 * _r['share of total increase']:.0f}\% \\"
+        )
+    _sources_tex = "\n".join(
+        [
+            r"\begin{table}[ht]",
+            r"\centering",
+            r"\begin{tabular}{lrrrr}",
+            r"\toprule",
+            r"Source & Before & After & Increase & Share of increase \\",
+            r"\midrule",
+            *_body,
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\caption{Mentions of ``magic'' per million words, before ("
+            + _before
+            + r") and after ("
+            + _after
+            + r") the first issue to name the Theosophical Society. "
+            r"\emph{Share of increase} is each source's increase divided by the total increase. "
+            r"Prose is Theosophy-related when the article also names Olcott, Blavatsky, "
+            r"theosophy, \emph{Isis Unveiled}, elementaries, adepts or \emph{Art Magic} (1876), "
+            r"edited by Theosophical Society founding member Emma Hardinge Britten.}",
+            r"\label{tab:magic_sources}",
+            r"\end{table}",
+        ]
+    )
+
+    _rows = []
+    for _, _r in unit_comparison.iterrows():
+        _rows.append(
+            f"{_r.unit.capitalize()} & {_r['prose before']:.0f} & {_r['prose after']:.0f} "
+            f"& {_r['theosophy before']:.1f} & {_r['theosophy after']:.0f} "
+            rf"& {100 * _r['theosophy share after']:.0f}\% "
+            rf"& {100 * _r['theosophy share of prose increase']:.0f}\% \\"
+        )
+        # Mentions count occurrences, the rest count units: rule them apart.
+        if _r.unit == "mention":
+            _rows.append(r"\midrule")
+    _units_tex = "\n".join(
+        [
+            r"\begin{table}[ht]",
+            r"\centering",
+            r"\begin{tabular}{lrrrrrr}",
+            r"\toprule",
+            r" & \multicolumn{2}{c}{All prose} & \multicolumn{2}{c}{Theosophy} "
+            r"& \multicolumn{2}{c}{Theosophy share} \\",
+            r"\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}",
+            r"Unit & Before & After & Before & After & Of prose after & Of increase \\",
+            r"\midrule",
+            *_rows,
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\caption{Prose mentioning ``magic'', adverts removed, in units per million words. "
+            r"Mentions count every occurrence; the other three count each unit once, "
+            r"however often it says magic. Regions (a lower bound) and pages (an upper bound) "
+            r"need no article segmentation. Theosophy terms as in "
+            r"Table~\ref{tab:magic_sources}, matched within the unit.}",
+            r"\label{tab:magic_units}",
+            r"\end{table}",
+        ]
+    )
+
+    mo.md(f"### LaTeX\n\n```latex\n{_sources_tex}\n```\n\n```latex\n{_units_tex}\n```")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Checking an article against the page
+
+    One row per article that says magic. Use the table's own filters to narrow
+    it — by `bins`, date, headline. Pick a row to read the article with magic
+    (yellow), the Theosophy terms (blue) and the supporting vocabulary (grey)
+    marked, next to the page with its magic regions boxed and cropped from the
+    scan. *region rule* is how the region-level advert test reads each crop.
+
+    Some pages' layout boxes sit slightly left of the printed column, clipping
+    line ends; the margin widens each crop so that shows.
+    """)
+    return
+
+
+@app.cell
+def _(THEOSOPHY_LINK, mentions, mo, sources):
+    _m = mentions.assign(source=sources.source)
+    _arts = (
+        _m.groupby("article_id", as_index=False, sort=False)
+        .agg(
+            date=("date", "first"),
+            bins=("source", lambda s: ", ".join(sorted(set(s)))),
+            headline=("headline", "first"),
+            n_magic=("match", "size"),
+            kwic=("kwic", "first"),
+            article_text=("article_text", "first"),
+            page_id=("page_id", "first"),
+        )
+        .sort_values(["date", "page_id"], ignore_index=True)
+    )
+    _arts["theosophy_terms"] = _arts.article_text.str.lower().str.count(THEOSOPHY_LINK)
+    article_table = mo.ui.table(
+        _arts.drop(columns="article_text").assign(
+            date=_arts.date.dt.strftime("%Y-%m-%d"), headline=_arts.headline.str.slice(0, 60)
+        ),
+        selection="single",
+        page_size=15,
+        initial_selection=[0] if len(_arts) else None,
         wrapped_columns=["kwic"],
     )
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ### The articles
-
-    Pick a row to read it in full underneath. Sorted by date; `n_magic` is the
-    mentions in that article, `schism_terms` the hits on the four names.
-    """)
-    return
+    crop_margin = mo.ui.slider(0, 5, step=0.5, value=1, label="crop margin (% of page width)")
+    mo.vstack([article_table, crop_margin])
+    return article_table, crop_margin
 
 
 @app.cell
-def _(mo, win):
-    _arts = (
-        win.drop_duplicates("article_id")
-        .sort_values(["date", "page_id", "read_order"], ignore_index=True)
-    )
-    article_table = mo.ui.table(
-        _arts[
-            [
-                "date", "issue_number", "page_id", "headline", "n_magic",
-                "schism_terms", "olcott", "blavatsky", "banner_of_light",
-                "theosophy", "headline_recurs", "n_regions", "article_id",
-            ]
-        ].assign(date=_arts.date.dt.strftime("%Y-%m-%d")),
-        selection="single",
-        page_size=20,
-        initial_selection=[0] if len(_arts) else None,
-        wrapped_columns=["headline"],
-    )
-    article_table
-    return (article_table,)
+def _(
+    HIGHLIGHT_TERMS,
+    Image,
+    ImageDraw,
+    MAGIC,
+    ROOT,
+    THEOSOPHY_TERMS,
+    article_table,
+    crop_margin,
+    html,
+    io,
+    magic_regions,
+    mentions,
+    mo,
+    re,
+):
+    """The selected article as text, and on its page."""
 
+    def _png(img):
+        _buf = io.BytesIO()
+        img.save(_buf, format="PNG")
+        return _buf.getvalue()
 
-@app.cell
-def _(CONTEXT_TERMS, MAGIC, article_table, html, mo, re, win):
-    """Render the selected article, with magic and the context terms marked."""
+    # Theosophy first, so "Art Magic" is marked as the book, not as the word.
+    _marker = re.compile(
+        r"(?P<theosophy>\b(?:" + "|".join(THEOSOPHY_TERMS.values()) + r")\b)"
+        rf"|(?P<magic>\b{MAGIC}\b)"
+        r"|(?P<supporting>\b(?:" + "|".join(HIGHLIGHT_TERMS.values()) + r")\b)",
+        re.I,
+    )
+    _colours = {"magic": "#f7d060", "theosophy": "#bcd8f7", "supporting": "#d9d9d9"}
+
+    def _mark(text: str) -> str:
+        _out, _last = [], 0
+        for _m in _marker.finditer(text):
+            _out.append(html.escape(text[_last:_m.start()]))
+            _out.append(
+                f'<mark style="background:{_colours[_m.lastgroup]};padding:0 2px;'
+                f'border-radius:2px;color:#111">{html.escape(_m.group(0))}</mark>'
+            )
+            _last = _m.end()
+        _out.append(html.escape(text[_last:]))
+        return "".join(_out)
+
     _sel = article_table.value
-
     if _sel is None or len(_sel) == 0:
         _view = mo.md("*Select an article above.*")
     else:
-        _row = win[win.article_id == _sel["article_id"].iloc[0]].iloc[0]
+        _art = mentions[mentions.article_id == _sel["article_id"].iloc[0]].iloc[0]
+        _text = _art.article_text
+        _on_page = magic_regions[magic_regions.page_id == _art.page_id]
+        # A region's prose appears verbatim inside its article's text.
+        _regs = _on_page[_on_page.prose.map(lambda _p: _p in _text)].sort_values("read_order")
+        _note = ""
+        if _regs.empty:
+            _regs = _on_page.sort_values("read_order")
+            _note = " · no region matched the article text, showing every magic region on the page"
 
-        _marker = re.compile(
-            rf"(?P<magic>\b{MAGIC}\b)|(?P<ctx>"
-            + "|".join(rf"\b{_p}\b" for _p in CONTEXT_TERMS.values())
-            + ")",
-            re.I,
-        )
+        _page = Image.open(ROOT / _art.raw_path).convert("RGB")
+        _w, _h = _page.size
+        _boxes = [
+            (_r.bx * _w, _r.by * _h, (_r.bx + _r.bw) * _w, (_r.by + _r.bh) * _h)
+            for _r in _regs.itertuples()
+        ]
 
-        def _mark(text: str) -> str:
-            _out, _last = [], 0
-            for _m in _marker.finditer(text):
-                _out.append(html.escape(text[_last:_m.start()]))
-                _colour = "#f7d060" if _m.lastgroup == "magic" else "#bcd8f7"
-                _out.append(
-                    f'<mark style="background:{_colour};padding:0 2px;'
-                    f'border-radius:2px">{html.escape(_m.group(0))}</mark>'
+        _thumb = _page.copy()
+        _draw = ImageDraw.Draw(_thumb)
+        for _b in _boxes:
+            _draw.rectangle(_b, outline=(214, 48, 49), width=10)
+        _thumb.thumbnail((420, 640))
+
+        _pad = crop_margin.value / 100 * _w
+        _crops = []
+        for _r, (_x0, _y0, _x1, _y1) in zip(_regs.head(6).itertuples(), _boxes):
+            _c = _page.crop(
+                (
+                    round(max(0, _x0 - _pad)),
+                    round(max(0, _y0 - _pad)),
+                    round(min(_w, _x1 + _pad)),
+                    round(min(_h, _y1 + _pad)),
                 )
-                _last = _m.end()
-            _out.append(html.escape(text[_last:]))
-            return "".join(_out)
+            )
+            _crops.append(
+                mo.vstack(
+                    [
+                        mo.md(
+                            f"`{_r.label}` · read order {_r.read_order} · region rule: "
+                            f"{'advert' if _r.region_advert else 'prose'}"
+                        ),
+                        mo.image(_png(_c), width=min(_c.width, 520)),
+                    ]
+                )
+            )
+        if len(_regs) > 6:
+            _crops.append(mo.md(f"*…and {len(_regs) - 6} more region(s)*"))
 
         _paras = "".join(
             f'<p style="margin:0 0 0.9em">{_mark(_p)}</p>'
-            for _p in _row.article_text.split("\n\n")
+            for _p in _text.split("\n\n")
             if _p.strip()
         )
-
         _view = mo.vstack(
             [
                 mo.md(
-                    f"**{_row.date:%d %B %Y}** · issue {int(_row.issue_number)} · "
-                    f"page `{_row.page_id}` · {int(_row.n_magic)} mention(s) of magic\n\n"
-                    f"Scan: `{_row.raw_path}`"
+                    f"**{_art.date:%d %B %Y}** · issue {int(_art.issue_number)} · page "
+                    f"`{_art.page_id}` · {int(_art.n_magic)} mention(s) · "
+                    f"{len(_regs)} region(s){_note}\n\nScan: `{_art.raw_path}`"
                 ),
-                mo.Html(
-                    '<div style="max-height:32em;overflow-y:auto;padding:1em 1.2em;'
-                    'border:1px solid rgba(128,128,128,0.35);border-radius:6px;'
-                    'line-height:1.55;text-align:justify">'
-                    f"{_paras}</div>"
+                mo.hstack(
+                    [
+                        mo.Html(
+                            '<div style="max-height:48em;overflow-y:auto;padding:1em 1.2em;'
+                            "border:1px solid rgba(128,128,128,0.35);border-radius:6px;"
+                            'line-height:1.55;text-align:justify">'
+                            f"{_paras}</div>"
+                        ),
+                        mo.vstack([mo.image(_png(_thumb)), *_crops]),
+                    ],
+                    widths=[1, 1],
+                    align="start",
                 ),
             ]
         )
-
     _view
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ### Everything, in one scroll
-
-    The same articles stacked as an accordion, for reading straight through
-    rather than clicking row by row. Collapsed by default; the concordance line
-    is in each title.
-    """)
-    return
-
-
-@app.cell
-def _(html, mo, win):
-    _panels = {}
-    for _aid, _grp in win.groupby("article_id", sort=False):
-        _r = _grp.iloc[0]
-        _title = (
-            f"{_r.date:%Y-%m-%d} · {_r.headline[:70]} "
-            f"({int(_r.n_magic)} × magic, {int(_r.schism_terms)} schism terms)"
-        )
-        _panels[_title] = mo.Html(
-            '<div style="line-height:1.55;text-align:justify">'
-            + "".join(
-                f'<p style="margin:0 0 0.9em">{html.escape(_p)}</p>'
-                for _p in _r.article_text.split("\n\n")
-                if _p.strip()
-            )
-            + "</div>"
-        )
-
-    mo.accordion(_panels) if _panels else mo.md("*Nothing in this window.*")
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ### The cached table
-
-    One row per mention. `article_text` is the whole article, repeated across
-    its mentions, so a row is self-contained.
-    """)
-    return
-
-
-@app.cell
-def _(mentions):
-    mentions
     return
 
 

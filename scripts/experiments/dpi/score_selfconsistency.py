@@ -50,9 +50,9 @@ def pairwise_instability(texts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results", default="output/ocr_batches/selfconsistency_160/results.csv")
+    parser.add_argument("--results", default="output/ocr_batches/legacy_column_crops/selfconsistency_160/results.csv")
     parser.add_argument("--manifest", default="data/selfconsistency_160/manifest.csv")
-    parser.add_argument("--output", default="output/ocr_batches/selfconsistency_160/instability.csv")
+    parser.add_argument("--output", default="output/ocr_batches/legacy_column_crops/selfconsistency_160/instability.csv")
     parser.add_argument("--bad-threshold", type=float, default=0.5,
                         help="true_spacer above this = a genuinely bad crop we want to catch")
     args = parser.parse_args()

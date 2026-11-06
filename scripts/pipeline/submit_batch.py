@@ -86,7 +86,9 @@ def main():
     batches_json_path = project_root / args.output_root / "batches.json"
     chunks = json.loads(batches_json_path.read_text())
 
-    client = OpenAI(api_key=api_key, base_url=BASE_URL)
+    # Accepting a file of linked images takes Doubleword ~0.33 s per request, so a
+    # large chunk can outlast the client's default 10-minute timeout.
+    client = OpenAI(api_key=api_key, base_url=BASE_URL, timeout=1800)
 
     to_submit = [c for c in chunks if c["status"] == "built"]
     if not to_submit:

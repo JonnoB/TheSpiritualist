@@ -49,7 +49,7 @@ def _(mo):
 @app.cell
 def _(Path, pd):
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-    SCORED_CSV = PROJECT_ROOT / "output" / "ocr_batches" / "dpi_olmocr" / "cer_by_dpi.csv"
+    SCORED_CSV = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / "dpi_olmocr" / "cer_by_dpi.csv"
     FIG_DIR = PROJECT_ROOT / "data" / "figures"
 
     scored = pd.read_csv(SCORED_CSV)

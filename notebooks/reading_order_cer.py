@@ -184,7 +184,7 @@ def _(ROOT, pd):
     mapping = pd.read_csv(ROOT / "data/gt_file_date_mapping.csv")
 
     # S*: olmOCR on GT regions. custom_id is "<page_id>_<ssu_id>_dpi<N>".
-    _gt_ocr = pd.read_csv(ROOT / "output/ocr_batches/dpi_olmocr/results.csv")
+    _gt_ocr = pd.read_csv(ROOT / "output/ocr_batches/legacy_column_crops/dpi_olmocr/results.csv")
     _gt_ocr = _gt_ocr[_gt_ocr.custom_id.str.endswith(f"_dpi{GT_OCR_DPI}")].copy()
     _stem = _gt_ocr.custom_id.str.removesuffix(f"_dpi{GT_OCR_DPI}")
     _split = _stem.str.extract(r"^(?P<page_id>\d{4}_p\d{3})_(?P<ssu_id>ssu_.+)$")

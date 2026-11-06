@@ -79,7 +79,7 @@ def _(mo):
 @app.cell
 def _(Path, pd):
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-    BATCH_DIR = PROJECT_ROOT / "output" / "ocr_batches" / "dpi_olmocr"
+    BATCH_DIR = PROJECT_ROOT / "output" / "ocr_batches" / "legacy_column_crops" / "dpi_olmocr"
     SCORED_CSV = BATCH_DIR / "cer_by_dpi.csv"
     FEAT_CACHE = BATCH_DIR / "hallucination_features.csv"
     META_CSV = BATCH_DIR / "response_meta.csv"

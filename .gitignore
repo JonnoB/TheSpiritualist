@@ -3,3 +3,10 @@ data/
 output/
 .env
 NOTES.md
+*.pyc
+*.json
+*.log
+**__pycache__/**
+__marimo__/
+docs/runpod_ocr.md
+/docs
