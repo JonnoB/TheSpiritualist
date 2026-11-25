@@ -882,7 +882,7 @@ def _(AUROC_K, disagreement, np, page_cer, pd, run_cv):
     )
     page_sweep = level_sweep[level_sweep.level == "page"].drop(columns="level")
     level_sweep
-    return (level_sweep,)
+    return N_BOOT, error_reduction_interval, level_sweep
 
 
 @app.cell
@@ -900,6 +900,223 @@ def _(AUROC_K, THEME, level_sweep, p9, save_and_draw):
         + p9.theme(figure_size=(10, 6))
     )
     save_and_draw(_plot, "grid_level_error_reduction")
+    return
+
+
+@app.cell
+def _(mo):
+    mo.md(r"""
+    ### 7a. The same with SpACER predicting SpACER
+
+    The cross-validation of section 7 with each crop's error measured by SpACER
+    against GT instead of CER: a bin's rate is SpACER errors (SpACER times GT
+    length, which adds up over crops) per output character. Disagreement is SpACER
+    in both. Saved as `grid_level_error_reduction_spacer.png`; the CER figure above
+    is unchanged.
+    """)
+    return
+
+
+@app.cell
+def _(AUROC_K, disagreement, error_reduction_interval, page_cer, pd, run_cv):
+    _rows = []
+    for (_model, _dpi, _temperature), _g in disagreement[disagreement.k == AUROC_K].groupby(
+        ["model", "dpi", "temperature"], observed=True
+    ):
+        # run_cv and page_cer read `edits`; here they are SpACER errors, so page values are page SpACER.
+        _cv = run_cv(_g.assign(edits=_g.medoid_crop_spacer * _g.gt_chars))
+        _crops = (
+            _cv.assign(
+                measured=_cv.medoid_crop_spacer,
+                predicted=_cv.predicted_edits / _cv.predicted_ref,
+                constant=_cv.constant_edits / _cv.constant_ref,
+            )
+            .groupby(["page_id", "crop_id"])[["measured", "predicted", "constant"]].mean()
+            .dropna()
+            .reset_index()
+        )
+        for _level, _units in [("region", _crops), ("page", page_cer(_cv))]:
+            _rows.append({
+                "model": _model, "dpi": _dpi, "temperature": _temperature, "level": _level,
+                "spearman": _units[["predicted", "measured"]].corr("spearman").iloc[0, 1],
+                "mae": (_units.predicted - _units.measured).abs().mean(),
+                "mae_constant": (_units.constant - _units.measured).abs().mean(),
+                **dict(zip(["error_reduction_lo", "error_reduction_hi"], error_reduction_interval(_units))),
+            })
+    level_sweep_spacer = pd.DataFrame(_rows).assign(
+        model=lambda d: pd.Categorical(d.model, disagreement.model.cat.categories),
+        level=lambda d: pd.Categorical(d.level, ["region", "page"]),
+        error_reduction=lambda d: 100 * (1 - d.mae / d.mae_constant),
+    )
+    level_sweep_spacer
+    return (level_sweep_spacer,)
+
+
+@app.cell
+def _(AUROC_K, THEME, level_sweep_spacer, p9, save_and_draw):
+    _dodge = p9.position_dodge(width=12)
+    _plot = (
+        p9.ggplot(level_sweep_spacer, p9.aes("dpi", "error_reduction", colour="temperature"))
+        + p9.geom_hline(yintercept=0, linetype="dotted", colour="grey")
+        + p9.geom_line(position=_dodge)
+        + p9.geom_point(position=_dodge)
+        + p9.facet_grid("level ~ model")
+        + p9.labs(title="Reduction in SpACER estimation MAE", x="DPI", y=f"MAE reduction over baseline (%), k = {AUROC_K}", colour="")
+        + THEME
+        + p9.theme(figure_size=(10, 6))
+    )
+    save_and_draw(_plot, "grid_level_error_reduction_spacer")
+    return
+
+
+@app.cell
+def _(mo):
+    mo.md(r"""
+    ### 7b. Does the calibration transfer to predicted masks?
+
+    Sections 6 and 7 fit and test the calibration on GT crops. The dataset is read
+    from regions cut by the layout model, so the test is repeated with those
+    regions. The setting is the dataset's: olmOCR-2, 240 DPI, T = 1, k = 5, and the
+    dataset's text, greedy output with clean medoid repair, from
+    `data/production_240_frames/calibration_crops.parquet` (written by
+    `scripts/pipeline/build_calibration_240.py`). Numbers therefore differ a little
+    from section 7, which scores the medoid.
+
+    Each repeat draws one sample set per GT crop and splits the 49 GT pages into
+    folds. Bins are fitted on the training pages' GT crops, with the dataset's bin
+    rule, and the held-out pages are predicted twice from the same fit:
+
+    - **GT crops**: the held-out pages' own GT crops. Measured per crop, summed.
+    - **Predicted masks**: the production regions of the same pages (tables left out,
+      as the GT never transcribed them). Production regions do not match GT crops
+      one to one, so the measured error is per page: CER with regions sorted into
+      GT order, and SpACER on the whole page.
+
+    Page SpACER lets a character missing in one region cancel one extra in another;
+    the calibration adds up errors per region, where nothing cancels. The factor
+    between the two, measured on the GT crops' own output, is in the table caption.
+    """)
+    return
+
+
+@app.cell
+def _(N_BOOT, mo, np, pd):
+    from pathlib import Path as _Path
+
+    _D = _Path(__file__).resolve().parent.parent / "data" / "production_240_frames"
+    _crops = pd.read_parquet(_D / "calibration_crops.parquet")
+    _check = pd.read_parquet(_D / "page_check.parquet", columns=["gt_page", "page_id", "gt_chars", "cer", "spacer"])
+    _final = pd.read_parquet(_D / "final_dataset.parquet", columns=["page_id", "label", "disagreement", "norm_chars"])
+    _cancel = __import__("json").loads((_D / "cer_estimates.json").read_text())["spacer_cancellation"]
+
+    # As scripts/pipeline/build_calibration_240.py: bin rule, folds, repeats and seed,
+    # so the predicted-mask rows reproduce its `transfer_cer` and `transfer_spacer`.
+    _QUANTILES, _FOLDS, _REPEATS = [0.25, 0.5, 0.75, 0.9, 0.97], 10, 20
+    _ERR = {"CER": "edits", "SpACER": "spacer_errors"}
+
+    def _fit(train, err):
+        _cols = [err, "gt_chars", "kept_chars"]
+        _edges = np.unique(np.quantile(train.disagreement, _QUANTILES))
+        _edges = _edges[_edges > 0]
+        _s = train.groupby(np.digitize(train.disagreement, _edges))[_cols].sum().reindex(range(len(_edges) + 1))
+        _total = train[_cols].sum()
+        _rates = _s.fillna(_total).div(_s.kept_chars.fillna(_total.kept_chars), axis=0)
+        return _edges, _rates[err].to_numpy(), _rates.gt_chars.to_numpy(), _total[err] / _total.gt_chars
+
+    def _predict(edges, err_rate, ref_rate, disagreement, chars):
+        _b = np.digitize(disagreement, edges)
+        return (err_rate[_b] * chars).sum(), (ref_rate[_b] * chars).sum()
+
+    _prod = _final[~_final.label.isin(["table"])].merge(_check[["page_id", "gt_page"]], on="page_id")
+    _prod_by = dict(tuple(_prod.groupby("gt_page")))
+    _pages = _check.gt_page.to_numpy()
+    _rng = np.random.default_rng(1)
+    _rows = []
+    for _r in range(_REPEATS):
+        _drawn = _crops[_crops.draw == _rng.integers(_crops.draw.max() + 1)]
+        _fold = dict(zip(_rng.permutation(_pages), np.arange(len(_pages)) % _FOLDS))
+        _drawn_by = dict(tuple(_drawn.groupby("page_id")))
+        for _f in range(_FOLDS):
+            _test = [p for p in _pages if _fold[p] == _f]
+            _train = _drawn[~_drawn.page_id.isin(_test)]
+            for _metric, _err in _ERR.items():
+                _edges, _er, _rr, _const = _fit(_train, _err)
+                for _p in _test:
+                    _g = _drawn_by[_p]
+                    _pe, _pr = _predict(_edges, _er, _rr, _g.disagreement, _g.kept_chars.to_numpy())
+                    _rows.append({"repeat": _r, "page": _p, "metric": _metric, "tested_on": "GT crops",
+                                  "pred_err": _pe, "pred_ref": _pr, "meas_err": _g[_err].sum(),
+                                  "meas_ref": _g.gt_chars.sum(), "constant": _const})
+                    _m = _prod_by[_p]
+                    _pe, _pr = _predict(_edges, _er, _rr, _m.disagreement, _m.norm_chars.to_numpy())
+                    _rows.append({"repeat": _r, "page": _p, "metric": _metric, "tested_on": "Predicted masks",
+                                  "pred_err": _pe, "pred_ref": _pr, "meas_err": np.nan, "meas_ref": np.nan,
+                                  "constant": _const})
+    _cv = pd.DataFrame(_rows)
+
+    # Measured error of the predicted masks is per page, from the page check.
+    _meas = _check.set_index("gt_page")
+    _is_mask = _cv.tested_on == "Predicted masks"
+    _col = _cv.metric.map({"CER": "cer", "SpACER": "spacer"})
+    _cv.loc[_is_mask, "meas_ref"] = _cv.loc[_is_mask, "page"].map(_meas.gt_chars).to_numpy()
+    _cv.loc[_is_mask, "meas_err"] = [
+        _meas.at[p, c] * _meas.at[p, "gt_chars"] for p, c in zip(_cv.loc[_is_mask, "page"], _col[_is_mask])
+    ]
+
+    _out = []
+    for (_t, _metric), _g in _cv.groupby(["tested_on", "metric"]):
+        _per_repeat = _g.groupby("repeat")[["pred_err", "pred_ref", "meas_err", "meas_ref"]].sum()
+        _pg = _g.groupby("page").agg(pred_err=("pred_err", "sum"), pred_ref=("pred_ref", "sum"),
+                                      meas_err=("meas_err", "first"), meas_ref=("meas_ref", "first"),
+                                      constant=("constant", "mean"))
+        _pg = _pg.assign(predicted=_pg.pred_err / _pg.pred_ref, measured=_pg.meas_err / _pg.meas_ref)
+        _err, _err_c = (_pg.predicted - _pg.measured).abs(), (_pg.constant - _pg.measured).abs()
+        _idx = np.random.default_rng(0).integers(len(_pg), size=(N_BOOT, len(_pg)))
+        _red = 1 - _err.to_numpy()[_idx].sum(1) / _err_c.to_numpy()[_idx].sum(1)
+        _out.append({
+            "Metric": _metric, "Tested on": _t,
+            "Pooled predicted": (_per_repeat.pred_err / _per_repeat.pred_ref).mean(),
+            "Pooled measured": (_per_repeat.meas_err / _per_repeat.meas_ref).mean(),
+            "Page MAE": _err.mean(),
+            "Baseline page MAE": _err_c.mean(),
+            "Error reduction": 1 - _err.mean() / _err_c.mean(),
+            "Low": np.quantile(_red, 0.025), "High": np.quantile(_red, 0.975),
+        })
+    transfer_table = pd.DataFrame(_out).sort_values(["Metric", "Tested on"], ignore_index=True)
+
+    def _pc(x):
+        return f"{100 * x:.2f}\\%"
+
+    _lines = "\n".join(
+        f"{r['Metric']} & {r['Tested on']} & {_pc(r['Pooled predicted'])} & {_pc(r['Pooled measured'])} & "
+        f"{_pc(r['Page MAE'])} & {_pc(r['Baseline page MAE'])} & "
+        f"{100 * r['Error reduction']:.0f}\\% [{100 * r['Low']:.0f}, {100 * r['High']:.0f}] \\\\"
+        for _, r in transfer_table.iterrows()
+    )
+    transfer_latex = "\n".join([
+        r"\begin{table}[htbp]",
+        r"\centering",
+        r"\begin{tabular}{llccccc}",
+        r"\toprule",
+        r"Metric & Tested on & Pooled predicted & Pooled measured & Page MAE & Baseline page MAE & Error reduction [95\% CI] \\",
+        r"\midrule",
+        _lines,
+        r"\bottomrule",
+        r"\end{tabular}",
+        rf"\caption{{}}",
+        r"\label{tab:calibration_transfer}",
+        r"\end{table}",
+    ])
+    mo.vstack([
+        mo.ui.table(
+            transfer_table.assign(**{
+                c: (100 * transfer_table[c]).round(2)
+                for c in ["Pooled predicted", "Pooled measured", "Page MAE", "Baseline page MAE", "Error reduction", "Low", "High"]
+            }),
+            selection=None, pagination=False,
+        ),
+        mo.md(f"```latex\n{transfer_latex}\n```"),
+    ])
     return
 
 

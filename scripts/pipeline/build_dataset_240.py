@@ -12,7 +12,15 @@ Disagreement is the mean pairwise SpACER of a region's returned samples, both
 directions, loops included, which is the definition the grid calibration uses.
 The page score is its mean over regions weighted by normalised final characters.
 
-Writes to data/production_240/:
+After repair, the model's own remarks are removed (`clean_text`). A reply that
+opens by talking about the image ("There is no text on this page", "The text is
+extremely faint and mostly illegible...") is not text from the page, so the
+region keeps an empty text and the reply moves to `model_comment`. That includes
+any partial transcription the reply goes on to offer, which is unreliable on the
+near-blank crops that draw these replies. Figure placeholders that the olmOCR
+prompt asks for (`![alt](page_x_y_w_h.png)`) are stripped from the text.
+
+Writes to data/production_240_frames/:
     final_dataset.parquet  one row per kept region
     pages.parquet          one row per page
     samples.parquet        every T=1 sample
@@ -50,10 +58,10 @@ from loops import LOOP_TAU, content_trigram_rate, is_loop  # noqa: E402
 from normalise import NORMALISATION, normalise  # noqa: E402
 from terms import find_terms  # noqa: E402
 
-MANIFEST = PROJECT_ROOT / "data" / "production_240" / "manifest.parquet"
-GREEDY_RAW = PROJECT_ROOT / "output" / "ocr_prod240_t0" / "raw"
-SAMPLES_RAW = PROJECT_ROOT / "output" / "ocr_prod240_t1_k5" / "raw"
-OUT_DIR = PROJECT_ROOT / "data" / "production_240"
+MANIFEST = PROJECT_ROOT / "data" / "production_240_frames" / "manifest.parquet"
+GREEDY_RAW = PROJECT_ROOT / "output" / "ocr_frames_t0" / "raw"
+SAMPLES_RAW = PROJECT_ROOT / "output" / "ocr_frames_t1_k5" / "raw"
+OUT_DIR = PROJECT_ROOT / "data" / "production_240_frames"
 
 KEEP_COLS = [
     "custom_id", "page_id", "filename", "issue_folder", "raw_path", "crop_path",
@@ -62,11 +70,29 @@ KEEP_COLS = [
 ]
 PAD_PX = 6  # build_manifest's padding at 240 DPI: the band outside the mask's box
 INK = 128  # grey level below which a pixel counts as ink
-NO_TEXT_REPLY = re.compile(r"\bno (?:visible )?text\b.*\b(?:page|image|transcribe)\b")
+MAX_GAP_S = 300  # a longer gap between responses means the GPU was not working on this pass
+# A model remark opens like this...
+MODEL_OPENING = re.compile(
+    r"(?i)^(?:there (?:is|are|was|were|does not appear to be) (?:no|any|currently no)\b"
+    r"|the (?:text|page|image|document|provided|content)\b|this (?:page|image|document)\b"
+    r"|i'm sorry|i am sorry|sorry\b|apologies|i cannot provide|i can't provide|unfortunately\b)"
+)
+# ...and its first sentence talks about the image. Both are needed: Victorian prose
+# says "I am sorry" and "transcribe", but not in a sentence that does both.
+MODEL_VOICE = re.compile(
+    r"(?i)\b(?:transcrib\w*|illegible|legible|plain text|provided (?:image|page)|mathematical content"
+    r"|visible|blank|faint|cut off|upside down|readable|empty|no (?:text|content))\b"
+)
+FIGURE = re.compile(r"!\[[^\]]*\]\([^)]*\.png\)")
 
 
 def read_file(path: Path) -> tuple[list[dict], int]:
-    """Successful records of one batch output file, and how many records failed."""
+    """Successful records of one batch output file, and how many records failed.
+
+    A request sent with n > 1 returns one choice per sample. Each becomes its own
+    row keyed `<id>__sNN`, with the request's token counts split evenly so totals
+    stay right.
+    """
     rows, failed = [], 0
     with path.open() as fh:
         for line in fh:
@@ -79,13 +105,16 @@ def read_file(path: Path) -> tuple[list[dict], int]:
                 failed += 1
                 continue
             usage = body.get("usage") or {}
-            rows.append({
-                "custom_id": rec["custom_id"],
-                "text": choices[0].get("message", {}).get("content"),
-                "capped": choices[0].get("finish_reason") == "length",
-                "prompt_tokens": usage.get("prompt_tokens"),
-                "completion_tokens": usage.get("completion_tokens"),
-            })
+            n = len(choices)
+            for i, choice in enumerate(choices):
+                rows.append({
+                    "custom_id": rec["custom_id"] if n == 1 else f"{rec['custom_id']}__s{choice.get('index', i):02d}",
+                    "text": choice.get("message", {}).get("content"),
+                    "capped": choice.get("finish_reason") == "length",
+                    "prompt_tokens": usage.get("prompt_tokens", 0) / n,
+                    "completion_tokens": usage.get("completion_tokens", 0) / n,
+                    "created": body.get("created"),
+                })
     return rows, failed
 
 
@@ -99,6 +128,25 @@ def read_run(raw_dir: Path, workers: int) -> tuple[pd.DataFrame, int]:
     if df.custom_id.duplicated().any():
         raise SystemExit(f"{raw_dir}: a custom_id came back twice, so token totals would double count")
     return df, failed
+
+
+def clean_text(text: str | None) -> tuple[str, str | None, int]:
+    """Text without model remarks or figure placeholders, the removed remark, and figures stripped."""
+    text = text or ""
+    figures = len(FIGURE.findall(text))
+    if figures:
+        text = FIGURE.sub("", text).strip()
+    opening = text.lstrip(" \"'([")
+    first = re.split(r"(?<=[.:])\s", opening, maxsplit=1)[0][:300]
+    if MODEL_OPENING.match(opening) and MODEL_VOICE.search(first):
+        return "", text, figures
+    return text, None, figures
+
+
+def gpu_hours(created: pd.Series) -> float:
+    """Hours a pass spent generating: the time between responses, without long pauses."""
+    gaps = np.diff(np.sort(created.to_numpy()))
+    return round(float(gaps[gaps <= MAX_GAP_S].sum()) / 3600, 3)
 
 
 def pairwise(counters: list) -> np.ndarray:
@@ -139,10 +187,13 @@ def process_chunk(chunk: list[tuple]) -> tuple[list[dict], list[dict]]:
                 ]
                 _, _, kept, text = min(pool, key=lambda c: c[:2])
 
+        text, comment, figures = clean_text(text)
         final_norm = normalise(text)
         rows.append({
             "custom_id": custom_id,
             "text": text,
+            "model_comment": comment,
+            "figures_stripped": figures,
             "greedy_text": greedy if flagged else None,
             "flagged": flagged,
             "flag_reason": ("cap" if capped else "trigram") if flagged else None,
@@ -156,7 +207,6 @@ def process_chunk(chunk: list[tuple]) -> tuple[list[dict], list[dict]]:
             "disagreement": disagreement,
             "norm_chars": len(final_norm),
             "norm_words": len(final_norm.split()),
-            "no_text_reply": len(final_norm) < 120 and bool(NO_TEXT_REPLY.search(final_norm)),
         })
         hits += [{"custom_id": custom_id, "source": "final", "sample": kept, "term": t} for t in find_terms(final_norm)]
         for s, t in zip(samples, norm):
@@ -255,8 +305,10 @@ def main():
         "loops_trigram": int((final.flag_reason == "trigram").sum()),
         "repaired": int(final.repaired.sum()),
         "repair_failed": int(final.repair_failed.sum()),
-        "no_text_replies": int(final.no_text_reply.sum()),
+        "model_comments_removed": int(final.model_comment.notna().sum()),
+        "figure_placeholders_stripped": int(final.figures_stripped.sum()),
         "tokens": tokens,
+        "gpu_hours": {"greedy": gpu_hours(greedy.created), "samples": gpu_hours(samples.created)},
     }
     (OUT_DIR / "run_summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))

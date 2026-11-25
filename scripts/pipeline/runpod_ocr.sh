@@ -15,10 +15,11 @@ PORT="${PORT:-8000}"
 STARTUP_LIMIT_S="${STARTUP_LIMIT_S:-1800}"
 export HF_HOME="${HF_HOME:-/workspace/hf}"     # the model survives a restart here
 export VLLM_IMAGE_FETCH_TIMEOUT=30             # the default of 5 s is tight for R2 links
+export VLLM_USE_FLASHINFER_SAMPLER=0           # it compiles itself, and pods have no build tools
 
 if [ ! -x "$ENV_DIR/bin/vllm" ]; then
     echo "Installing vLLM (a few minutes, first run only)"
-    python3 -m pip install -q uv
+    python3 -m pip install -q --break-system-packages uv
     python3 -m uv venv "$ENV_DIR" --python 3.12
     python3 -m uv pip install --python "$ENV_DIR/bin/python" --torch-backend=auto vllm httpx
 fi
@@ -33,6 +34,7 @@ fi
     --port "$PORT" \
     --max-model-len 16384 \
     --gpu-memory-utilization 0.90 \
+    --max-num-seqs "${MAX_NUM_SEQS:-512}" \
     --generation-config vllm \
     > vllm.log 2>&1 &
 SERVER=$!

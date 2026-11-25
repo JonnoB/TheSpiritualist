@@ -84,9 +84,9 @@ def _():
 def _(Path, pd):
     """Load the finished corpus and join each region to its issue date."""
     ROOT = Path(__file__).resolve().parent.parent
-    DATASET = ROOT / "data/production_240/final_dataset.parquet"
+    DATASET = ROOT / "data/production_240_frames/final_dataset.parquet"
     DATES = ROOT / "data/issue_date_mapping.csv"
-    OUT_DIR = ROOT / "data/production_240"
+    OUT_DIR = ROOT / "data/production_240_frames"
     FIG_DIR = ROOT / "data/figures"
 
     df = pd.read_parquet(

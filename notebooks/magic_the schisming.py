@@ -61,11 +61,11 @@ def _():
 def _(Path):
     """Paths, and the switch that forces the extraction to run again."""
     ROOT = Path(__file__).resolve().parent.parent
-    DATASET = ROOT / "data/production_240/final_dataset.parquet"
+    DATASET = ROOT / "data/production_240_frames/final_dataset.parquet"
     DATES = ROOT / "data/issue_date_mapping.csv"
-    KEYWORD_COUNTS = ROOT / "data/production_240/keyword_counts_by_issue.csv"
-    REGIONS_CACHE = ROOT / "data/production_240/magic_regions.parquet"
-    MENTIONS_CACHE = ROOT / "data/production_240/magic_mentions.parquet"
+    KEYWORD_COUNTS = ROOT / "data/production_240_frames/keyword_counts_by_issue.csv"
+    REGIONS_CACHE = ROOT / "data/production_240_frames/magic_regions.parquet"
+    MENTIONS_CACHE = ROOT / "data/production_240_frames/magic_mentions.parquet"
     FIG_DIR = ROOT / "data/figures"
 
     REBUILD = False
@@ -346,16 +346,33 @@ def _(FIG_DIR, FIRST_THEOSOPHY_ISSUE, KEYWORD_COUNTS, p9, pd):
     """
     _series = pd.read_csv(KEYWORD_COUNTS, parse_dates=["date"])
     _series = _series[_series.keyword == "magic"].sort_values("date")
+    # The midpoint of the publications: the median issue date, so half the issues
+    # fall either side. Not the calendar midpoint, since frequency rose over the run.
+    _midpoint = _series.date.median()
+    # Headroom above the tallest spike, so the labels sit clear of the series.
+    _top = 1.3 * _series.per_million_words.max()
 
     magic_timeseries_plot = (
         p9.ggplot(_series, p9.aes("date", "per_million_words"))
         + p9.geom_vline(xintercept=FIRST_THEOSOPHY_ISSUE, colour="#8a6320", linetype="dashed")
+        + p9.geom_vline(xintercept=_midpoint, colour="#8a6320", linetype="dashed")
+        + p9.annotate(
+            "text",
+            # Just right of the line, above the series.
+            x=_midpoint + pd.Timedelta(days=40),
+            y=_top,
+            label=f"Midpoint of the run\n{len(_series) // 2} issues either side",
+            ha="left",
+            va="top",
+            size=12,
+            colour= "#8a6320",#"#555555",
+        )
         + p9.geom_line(colour="#4a6fa5", size=0.8)
         + p9.annotate(
             "text",
-            # Just left of the line, level with the top of the series.
+            # Just left of the line, above the series.
             x=FIRST_THEOSOPHY_ISSUE - pd.Timedelta(days=40),
-            y=_series.per_million_words.max(),
+            y=_top,
             label=f"First mention of Theosophy\n{FIRST_THEOSOPHY_ISSUE:%-d %B %Y}",
             ha="right",
             va="top",
@@ -363,6 +380,7 @@ def _(FIG_DIR, FIRST_THEOSOPHY_ISSUE, KEYWORD_COUNTS, p9, pd):
             colour="#8a6320",
         )
         + p9.scale_x_datetime(date_labels="%Y")
+        + p9.scale_y_continuous(limits=(0, _top))
         + p9.labs(
             title="“Magic” across the run of The Spiritualist",
             x="",
@@ -488,7 +506,6 @@ def _(mo, per_period, sources):
 @app.cell
 def _():
     302/42
-
     return
 
 
@@ -625,8 +642,8 @@ def _(PERIODS, decomposition, mo, unit_comparison):
         if _src == "total":
             _body.append(r"\midrule")
         _body.append(
-            f"{_names[_src]} & {_r.before:.0f} & {_r.after:.0f} & {_r.increase:.0f} "
-            rf"& {100 * _r['share of total increase']:.0f}\% \\"
+            f"{_names[_src]} & {_r.before:.1f} & {_r.after:.1f} & {_r.increase:.1f} "
+            rf"& {100 * _r['share of total increase']:.1f}\% \\"
         )
     _sources_tex = "\n".join(
         [
@@ -656,10 +673,10 @@ def _(PERIODS, decomposition, mo, unit_comparison):
     _rows = []
     for _, _r in unit_comparison.iterrows():
         _rows.append(
-            f"{_r.unit.capitalize()} & {_r['prose before']:.0f} & {_r['prose after']:.0f} "
-            f"& {_r['theosophy before']:.1f} & {_r['theosophy after']:.0f} "
-            rf"& {100 * _r['theosophy share after']:.0f}\% "
-            rf"& {100 * _r['theosophy share of prose increase']:.0f}\% \\"
+            f"{_r.unit.capitalize()} & {_r['prose before']:.1f} & {_r['prose after']:.1f} "
+            f"& {_r['theosophy before']:.1f} & {_r['theosophy after']:.1f} "
+            rf"& {100 * _r['theosophy share after']:.1f}\% "
+            rf"& {100 * _r['theosophy share of prose increase']:.1f}\% \\"
         )
         # Mentions count occurrences, the rest count units: rule them apart.
         if _r.unit == "mention":

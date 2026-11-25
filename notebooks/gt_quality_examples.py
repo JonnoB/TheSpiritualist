@@ -814,5 +814,84 @@ def _(
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Non-words in the ground truth: a floor under every score
+
+    Two unrelated systems read the 49 GT pages: the original NLS text layer, and
+    olmOCR-2 in the production dataset (both from the page check in
+    `build_calibration_240.py`). A GT word counts as a **GT error** when:
+
+    - neither system produced that word anywhere on the page, and
+    - it is not an English word (`wordfreq` Zipf frequency 0).
+
+    Neither rule needs a judgement call, and the hits are classic OCR confusions
+    that survived hand correction: *c* for *e*, *fl* for the *fi* ligature, *h*
+    for *b*. Any system that reads these words correctly is charged for them.
+
+    This is a **lower bound**. A GT error that happens to spell a real word
+    (*tho* for *the*) is not caught, and neither is a word one system happens to
+    share. *Edits to correct* is the edit distance to the nearest word both
+    systems produced on that page.
+    """)
+    return
+
+
+@app.cell
+def _(Levenshtein, PROJECT_ROOT, mo, pd):
+    import re as _re
+
+    from wordfreq import zipf_frequency
+
+    _check = pd.read_parquet(PROJECT_ROOT / "data" / "production_240_frames" / "page_check.parquet")
+    _word = _re.compile(r"[a-z]+")
+
+    _rows = []
+    for _r in _check.itertuples():
+        _gt = _word.findall(_r.gt_text)
+        _nls, _new = set(_word.findall(_r.nls_text)), set(_word.findall(_r.kept_text))
+        _both = _nls & _new
+        for _i, _w in enumerate(_gt):
+            if len(_w) < 2 or _w in _nls or _w in _new or zipf_frequency(_w, "en") > 0:
+                continue
+            _cands = [c for c in _both if abs(len(c) - len(_w)) <= 2]
+            _fix = min(_cands, key=lambda c: (Levenshtein.distance(_w, c), -zipf_frequency(c, "en")), default=None)
+            _rows.append({
+                "gt_page": _r.gt_page,
+                "word": _w,
+                "both_systems_read": _fix,
+                "edits": Levenshtein.distance(_w, _fix) if _fix else len(_w),
+                "context": " ".join(_gt[max(0, _i - 4) : _i + 5]),
+            })
+    gt_nonwords = pd.DataFrame(_rows)
+
+    _gt_words = sum(len(_word.findall(t)) for t in _check.gt_text)
+    _gt_chars = int(_check.gt_chars.sum())
+    _edits = int(gt_nonwords.edits.sum())
+    _pooled = lambda col: float((_check[col] * _check.gt_chars).sum() / _gt_chars)  # noqa: E731
+    _nls_err, _new_err = _pooled("nls_spacer"), _pooled("spacer")
+
+    _top = (
+        gt_nonwords.groupby("word")
+        .agg(count=("word", "size"), both_systems_read=("both_systems_read", "first"),
+             pages=("gt_page", "nunique"), example=("context", "first"))
+        .sort_values("count", ascending=False)
+        .reset_index()
+    )
+    mo.vstack([
+        mo.md(
+            f"**{len(gt_nonwords):,} GT words** ({len(gt_nonwords) / _gt_words:.2%} of {_gt_words:,}), "
+            f"{gt_nonwords.word.nunique():,} distinct, on {gt_nonwords.gt_page.nunique()} of {len(_check)} pages. "
+            f"Correcting them takes about **{_edits:,} character edits, {_edits / _gt_chars:.2%} of the GT's "
+            f"{_gt_chars:,} characters**. Measured against this GT, pooled SpACER is {_nls_err:.2%} for the NLS "
+            f"text and {_new_err:.2%} for this dataset, so at least {_edits / _gt_chars / _nls_err:.0%} and "
+            f"{_edits / _gt_chars / _new_err:.0%} of it is GT error of this kind alone."
+        ),
+        mo.ui.table(_top, selection=None, page_size=25),
+    ])
+    return (gt_nonwords,)
+
+
 if __name__ == "__main__":
     app.run()
